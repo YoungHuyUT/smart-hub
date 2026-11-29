@@ -102,19 +102,57 @@ class ChargingAndParkingRegressions(unittest.TestCase):
         point = next(p for p in data["points"] if p["charging_point_id"] == schedule["charging_point_id"])
         self.assertEqual(point["status"], "AVAILABLE")
 
-    def test_emergency_stop_requeues_shared_ev_and_keeps_point_unavailable(self):
+    def test_charging_point_incident_keeps_active_allocation_for_review(self):
         vehicle, request, schedule = self.shared_schedule()
         self.now += timedelta(minutes=2)
         charging.update_charging_progress(self.state, schedule["schedule_id"], 25)
         incident = operations.create_or_update_incident(schedule["charging_point_id"], "Lỗi trụ", "HIGH")
         stopped = operations.emergency_stop_resource_session(incident["incident"]["incident_id"])
-        self.assertTrue(stopped["ok"], stopped)
-        self.assert_shared_requeued(vehicle, request, schedule, "INTERRUPTED")
+        self.assertFalse(stopped["ok"], stopped)
+        self.assertEqual(schedule["status"], "IN_USE")
+        self.assertEqual(request["status"], "CONFIRMED")
         self.assertEqual(schedule["progress"], 25)
         self.assertEqual(vehicle["battery_level"], 12)
         data = charging.get_charging_resources(self.state, "HUB-02")
         point = next(p for p in data["points"] if p["charging_point_id"] == schedule["charging_point_id"])
-        self.assertEqual(point["status"], "UNAVAILABLE")
+        self.assertTrue(point["incident_blocked"])
+
+    def test_confirming_parking_hold_is_idempotent(self):
+        hold = parking.create_temporary_hold(self.state, "PS-001", "PSTU-001")
+        first = parking.confirm_parking_reservation(
+            self.state, hold["hold_id"], "PSTU-001", "59-A1 12345",
+            self.now.isoformat(), self.end.isoformat(),
+        )
+        replay = parking.confirm_parking_reservation(
+            self.state, hold["hold_id"], "PSTU-001", "59-A1 12345",
+            self.now.isoformat(), self.end.isoformat(),
+        )
+        self.assertEqual(first["reservation_id"], replay["reservation_id"])
+        self.assertEqual(len(self.state["parking_reservations"]), 1)
+
+    def test_critical_vehicle_incident_waits_for_safe_stop_confirmation(self):
+        reservation = discovery.create_reservation(self.state, "STU-001", "HUB-01")
+        vehicle = trips.get_available_vehicles_at_hub(self.state, "HUB-01")[0]
+        pickup = trips.pickup_vehicle(
+            self.state, "STU-001", reservation["reservation_id"],
+            vehicle["vehicle_id"], reservation["pickup_code"],
+        )
+        incident = operations.create_or_update_incident(
+            vehicle["vehicle_id"], "Va chạm trên đường", "HIGH"
+        )
+
+        rejected = operations.emergency_stop_resource_session(
+            incident["incident"]["incident_id"]
+        )
+        self.assertFalse(rejected["ok"])
+        self.assertTrue(pickup["trip"]["is_active"])
+
+        confirmed = operations.emergency_stop_resource_session(
+            incident["incident"]["incident_id"], safe_stop_confirmed=True
+        )
+        self.assertTrue(confirmed["ok"])
+        self.assertFalse(pickup["trip"]["is_active"])
+        self.assertEqual(vehicle["status"], "UNAVAILABLE")
 
     def test_check_in_accepts_only_the_booked_window(self):
         arrival = self.now + timedelta(hours=1)
@@ -219,9 +257,49 @@ class ChargingAndParkingRegressions(unittest.TestCase):
         operations.resolve_incident(incident["incident"]["incident_id"])
         created = operations.create_dispatch_order("HUB-01", "HUB-02", vehicle_ids)
         self.assertTrue(created["ok"], created)
+        self.assertTrue(operations.cancel_dispatch_order(created["order"]["order_id"])["ok"])
+        self.assertEqual(
+            next(h for h in self.state["dispatch_space_holds"] if h["order_id"] == created["order"]["order_id"])["status"],
+            "RELEASED",
+        )
+        created = operations.create_dispatch_order("HUB-01", "HUB-02", vehicle_ids)
+        self.assertTrue(created["ok"], created)
+        self.assertTrue(operations.depart_dispatch_order(created["order"]["order_id"])["ok"])
         operations.create_or_update_incident("HUB-02", "Mất kết nối lại", "HIGH")
         self.assertFalse(operations.complete_dispatch_order(created["order"]["order_id"])["ok"])
+        self.assertFalse(operations.cancel_dispatch_order(created["order"]["order_id"])["ok"])
         self.assertEqual(vehicle["hub_id"], "HUB-01")
+
+
+class SharedNetworkMetricsRegressions(unittest.TestCase):
+    def setUp(self):
+        self.state = reset_state()
+
+    def assert_operator_counts_match_student(self):
+        student = {row["hub_id"]: row for row in discovery.get_hub_list(self.state)}
+        operator = {row["hub_id"]: row for row in operations.get_network_dashboard()["hubs"]}
+        self.assertEqual(set(student), set(operator))
+        for hub_id, row in student.items():
+            self.assertEqual(operator[hub_id]["vehicles"]["free"], row["available_vehicle_count"])
+            self.assertEqual(operator[hub_id]["vehicles"]["total"], row["total_vehicle_count"])
+            self.assertEqual(operator[hub_id]["parking"]["free"], row["available_parking_space_count"])
+            self.assertEqual(operator[hub_id]["parking"]["total"], row["total_parking_space_count"])
+            self.assertEqual(operator[hub_id]["charging"]["free"], row["available_charging_point_count"])
+            self.assertEqual(operator[hub_id]["charging"]["total"], row["total_charging_point_count"])
+
+    def test_operator_network_counts_follow_student_counts_after_shared_updates(self):
+        self.assert_operator_counts_match_student()
+        discovery.create_reservation(
+            self.state, "STU-001", "HUB-01", now=datetime.now().astimezone()
+        )
+        self.assert_operator_counts_match_student()
+
+        vehicle = trips.get_available_vehicles_at_hub(self.state, "HUB-01")[0]
+        incident = operations.create_or_update_incident(
+            vehicle["vehicle_id"], "Regression test incident", "MEDIUM", "OP-001"
+        )
+        self.assertTrue(incident["ok"], incident)
+        self.assert_operator_counts_match_student()
 
 
 class SimulationRegressions(unittest.TestCase):

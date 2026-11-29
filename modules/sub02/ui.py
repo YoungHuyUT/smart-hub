@@ -78,9 +78,9 @@ _SUB02_CSS = """
     justify-content: center;
     font-size: 1.15rem;
 }
-.s2-metrics-3 {
+.s2-metrics-2 {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(2, 1fr);
     text-align: center;
     background: #F8FAFC;
     border-radius: 14px;
@@ -147,14 +147,6 @@ _SUB02_CSS = """
     font-size: 0.78rem;
     color: #365314;
     margin: 10px 0;
-}
-.s2-pause-pill {
-    background: #FFE4E6;
-    color: #E11D48;
-    font-size: 0.7rem;
-    font-weight: 800;
-    padding: 3px 10px;
-    border-radius: 999px;
 }
 
 /* =========================================================================
@@ -256,7 +248,7 @@ div[class*="st-key-s2_can_"] div[data-testid="stButton"] button[kind="secondary"
 """
 
 
-def _elapsed_stats(start_iso: str) -> tuple[str, int, float, int]:
+def _elapsed_stats(start_iso: str) -> tuple[str, int, float]:
     try:
         start_dt = datetime.fromisoformat(start_iso)
         now_dt = datetime.now(start_dt.tzinfo) if start_dt.tzinfo else datetime.now()
@@ -270,8 +262,7 @@ def _elapsed_stats(start_iso: str) -> tuple[str, int, float, int]:
     hhmmss = f"{hrs:02d}:{mins:02d}:{secs:02d}"
     total_mins = max(1, total_sec // 60)
     dist_km = round(max(0.8, total_mins * 0.15), 1)
-    cost_vnd = max(2000, ((total_mins + 14) // 15) * 2000)
-    return hhmmss, total_mins, dist_km, cost_vnd
+    return hhmmss, total_mins, dist_km
 
 
 def _fmt_hhmm(iso_str: str) -> str:
@@ -513,7 +504,7 @@ def render(state: dict, current_user: dict) -> None:
             st.session_state["s2_view"] = "main"
             st.rerun()
 
-        _, total_mins, dist_km, cost_vnd = _elapsed_stats(active_trip["start_time"])
+        _, total_mins, dist_km = _elapsed_stats(active_trip["start_time"])
         v_obj = veh_map.get(active_trip["vehicle_id"], {})
         v_type_vn = "Xe đạp điện" if v_obj.get("vehicle_type") == "ELECTRIC_BICYCLE" else "Xe máy điện"
 
@@ -527,10 +518,6 @@ def render(state: dict, current_user: dict) -> None:
                             <div style="font-weight:800;font-size:0.9rem;">{v_type_vn} #{escape(active_trip['vehicle_id'])}</div>
                             <div style="font-size:0.74rem;color:#64748B;">Thời gian đi: <b>{total_mins} phút</b> · {dist_km} km</div>
                         </div>
-                    </div>
-                    <div style="text-align:right;">
-                        <div style="font-size:0.66rem;font-weight:700;color:#64748B;">CƯỚC TẠM TÍNH</div>
-                        <div style="font-size:0.95rem;font-weight:800;color:#0F172A;">{cost_vnd:,}đ</div>
                     </div>
                 </div>
             </div>
@@ -585,10 +572,6 @@ def render(state: dict, current_user: dict) -> None:
                     <div style="font-size:0.72rem;color:#64748B;">Trạm trả đã chọn:</div>
                     <div style="font-size:0.9rem;font-weight:800;color:#0F172A;">{escape(chosen_ret_name)}</div>
                 </div>
-                <div style="text-align:right;">
-                    <div style="font-size:0.72rem;color:#64748B;">Tổng tiền:</div>
-                    <div style="font-size:0.96rem;font-weight:800;color:#0F172A;">{cost_vnd:,} VNĐ</div>
-                </div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -627,7 +610,7 @@ def render(state: dict, current_user: dict) -> None:
             st.session_state["s2_view"] = "main"
             st.rerun()
 
-        hhmmss, _, _, cost_vnd = _elapsed_stats(active_trip["start_time"])
+        hhmmss, _, _ = _elapsed_stats(active_trip["start_time"])
         st.markdown(
             f"""
             <div class="s2-rsv-card" style="padding:12px 14px;">
@@ -639,11 +622,9 @@ def render(state: dict, current_user: dict) -> None:
                             <div style="font-size:0.74rem;color:#64748B;">Vị trí: <b>Đường Tạ Quang Bửu</b></div>
                         </div>
                     </div>
-                    <span class="s2-pause-pill">Đã tạm dừng cước</span>
                 </div>
                 <div style="display:flex;justify-content:space-between;border-top:1px solid #F1F5F9;margin-top:10px;padding-top:8px;font-size:0.76rem;color:#64748B;">
                     <span>Thời gian: <b style="color:#0F172A;">{hhmmss}</b></span>
-                    <span>Phí tạm tính: <b style="color:#0F172A;">{cost_vnd:,}đ</b></span>
                 </div>
             </div>
             <div style="font-size:0.76rem;font-weight:800;color:#334155;margin:10px 0 8px 0;">
@@ -685,17 +666,8 @@ def render(state: dict, current_user: dict) -> None:
         _ = st.file_uploader("📷 Thêm ảnh hư hỏng", type=["png", "jpg", "jpeg"], key="s2_mi_photo")
         loc_note = st.text_input("Nhập vị trí cụ thể hoặc chi tiết lỗi", key="s2_mi_loc")
 
-        want_swap = st.checkbox(
-            "Yêu cầu mang xe khác đến đổi tận nơi",
-            value=False,
-            key="s2_mi_swap",
-        )
-        st.caption("Bạn hãy đứng tại vị trí hiện tại. Nhân viên kỹ thuật sẽ đến hỗ trợ nhận lại xe hỏng và bàn giao xe mới.")
-
         if st.button("Gửi báo cáo →", type="primary", key="s2_mi_submit", **_FULL):
             desc = f"{sel_mid}" + (f" ({loc_note.strip()})" if loc_note.strip() else "")
-            if want_swap:
-                desc += " [Yêu cầu đổi xe tận nơi]"
             ret_res = return_vehicle(
                 state,
                 student_id=student_id,
@@ -738,7 +710,7 @@ def render(state: dict, current_user: dict) -> None:
                 <div style="font-size:2rem;margin-bottom:6px;">🛵</div>
                 <div style="font-weight:800;font-size:0.98rem;">Chưa có chuyến đi hay đơn đặt chỗ nào</div>
                 <div style="font-size:0.8rem;color:#64748B;margin-top:4px;">
-                    Chọn trạm Hub tại tab Khám phá để đặt giữ xe miễn phí 30 phút.
+                    Chọn trạm Hub tại tab Khám phá để giữ chỗ trong 30 phút.
                 </div>
             </div>
             """,
@@ -749,7 +721,7 @@ def render(state: dict, current_user: dict) -> None:
             st.rerun()
 
     if active_trip is not None:
-        hhmmss, _, dist_km, cost_vnd = _elapsed_stats(active_trip["start_time"])
+        hhmmss, _, dist_km = _elapsed_stats(active_trip["start_time"])
         origin_name = hub_map.get(active_trip["origin_hub_id"], active_trip["origin_hub_id"])
         v_obj = veh_map.get(active_trip["vehicle_id"], {})
         v_type_vn = "Xe đạp điện" if v_obj.get("vehicle_type") == "ELECTRIC_BICYCLE" else "Xe máy điện"
@@ -769,7 +741,7 @@ def render(state: dict, current_user: dict) -> None:
                         <div style="font-size:0.74rem;color:#64748B;">Xuất phát: <b>{escape(origin_name)}</b></div>
                     </div>
                 </div>
-                <div class="s2-metrics-3">
+                <div class="s2-metrics-2">
                     <div>
                         <div class="s2-m-lbl">THỜI GIAN</div>
                         <div class="s2-m-val">{hhmmss}</div>
@@ -777,10 +749,6 @@ def render(state: dict, current_user: dict) -> None:
                     <div>
                         <div class="s2-m-lbl">QUÃNG ĐƯỜNG</div>
                         <div class="s2-m-val">{dist_km} km</div>
-                    </div>
-                    <div>
-                        <div class="s2-m-lbl">TẠM TÍNH</div>
-                        <div class="s2-m-val">{cost_vnd:,}đ</div>
                     </div>
                 </div>
             </div>

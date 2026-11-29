@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from concurrent.futures import CancelledError
+import csv
 from datetime import datetime
 from html import escape
 import inspect
+from io import StringIO
 from typing import Any
 
 import streamlit as st
@@ -29,6 +31,7 @@ _JOB_KEY = "sub06_operator_job"
 _NOTICE_KEY = "sub06_simulation_notice"
 _SCENARIO_KEY = "sub06_operator_scenario"
 _HUB_KEY = "sub06_operator_hub"
+_SNAPSHOT_KEY = "sub06_operator_snapshot"
 
 SCENARIOS = {
     "Peak student arrivals": {
@@ -287,6 +290,11 @@ def _select_scenario(name):
     _clear_result()
 
 
+def _capture_snapshot(state):
+    st.session_state[_SNAPSHOT_KEY] = get_network_snapshot(state)
+    _clear_result()
+
+
 def _hub_label(hub):
     return str(hub.get("name") or hub.get("address") or hub.get("hub_id", ""))
 
@@ -375,7 +383,23 @@ def _scenario_parameters(group, hub_id, state):
     return parameters
 
 
-def _run_simulation(state, scenario_name, hub_id, parameters, start_time, end_time, operator_id="Operator"):
+def _snapshot_for_hub(snapshot, hub_id):
+    records = snapshot.get("records", {})
+    hub = next((item for item in records.get("hubs", []) if item.get("hub_id") == hub_id), None)
+    if hub is None:
+        raise SimulationInputError("Hub được chọn không có trong snapshot mạng lưới.")
+    scoped = dict(snapshot)
+    scoped["selected_hub_id"] = hub_id
+    disconnected = hub.get("data_validity") == "DISCONNECTED"
+    scoped["data_complete"] = bool(records.get("hubs") and records.get("vehicles") and not disconnected)
+    scoped["summary"] = dict(snapshot.get("summary", {}))
+    scoped["summary"]["completeness_pct"] = (
+        0 if disconnected else (100 if records.get("hubs") and records.get("vehicles") else 0)
+    )
+    return scoped
+
+
+def _run_simulation(state, scenario_name, hub_id, parameters, start_time, end_time, snapshot, operator_id="Operator"):
     t_start = _parse_hhmm(start_time)
     t_end = _parse_hhmm(end_time)
     if t_start is None or t_end is None:
@@ -388,8 +412,12 @@ def _run_simulation(state, scenario_name, hub_id, parameters, start_time, end_ti
 
     option = SCENARIOS[scenario_name]
     try:
-        snapshot = get_network_snapshot(state, hub_id)
-        session_id, future = start_simulation(option["engine"], parameters, snapshot, operator_id)
+        if not snapshot:
+            st.error("Vui lòng chụp snapshot toàn mạng lưới trước khi chạy mô phỏng.")
+            return
+        session_id, future = start_simulation(
+            option["engine"], parameters, _snapshot_for_hub(snapshot, hub_id), operator_id
+        )
         st.session_state[_JOB_KEY] = (session_id, future, scenario_name)
         st.rerun()
     except SimulationInputError as error:
@@ -462,6 +490,24 @@ def _render_setup(state, hubs, operator_id):
                     key=_HUB_KEY,
                     on_change=_clear_result,
                 )
+                if st.button(
+                    "Chụp snapshot toàn mạng lưới",
+                    type="primary",
+                    key="sub06_capture_snapshot",
+                    **_FULL,
+                ):
+                    _capture_snapshot(state)
+                    st.rerun()
+                snapshot_state = st.session_state.get(_SNAPSHOT_KEY)
+                if snapshot_state:
+                    summary = snapshot_state.get("summary", {})
+                    st.caption(
+                        f"Snapshot dùng chung · {snapshot_state.get('captured_at', '')} · "
+                        f"{summary.get('hub_count', 0)} Hub · {summary.get('vehicle_count', 0)} xe · "
+                        f"{summary.get('charging_point_count', 0)} trụ sạc"
+                    )
+                else:
+                    st.caption("Chụp dữ liệu hiện tại dùng chung giữa Student và Operator.")
                 time_from, time_to = st.columns(2)
                 with time_from:
                     start_time = st.text_input("Từ", value="07:00", placeholder="HH:MM", key="sub06_from_time", on_change=_clear_result)
@@ -488,11 +534,25 @@ def _render_setup(state, hubs, operator_id):
             unsafe_allow_html=True,
         )
         parameters = _scenario_parameters(option["group"], hub_id, state)
-        st.markdown('<hr style="border:none;border-top:1px solid #edf0f4;margin:6px 0">', unsafe_allow_html=True)
-        _, run_right = st.columns([4.5, 1.5])
-        with run_right:
-            if st.button("Chạy mô phỏng", type="primary", key="sub06_run_simulation"):
-                _run_simulation(state, scenario_name, hub_id, parameters, start_time, end_time, operator_id=operator_id)
+
+    with st.container(border=True, key="s6_panel_snapshot"):
+        st.markdown('<div class="s6-card-title"><span class="s6-step">4</span>Chạy trên snapshot mạng lưới</div>', unsafe_allow_html=True)
+        st.caption("Mô phỏng đọc bản chụp toàn mạng; dữ liệu vận hành dùng chung không bị thay đổi.")
+        snapshot_state = st.session_state.get(_SNAPSHOT_KEY)
+        if snapshot_state:
+            summary = snapshot_state.get("summary", {})
+            st.success(
+                f"Snapshot sẵn sàng · {summary.get('hub_count', 0)} Hub · "
+                f"{summary.get('vehicle_count', 0)} xe · {summary.get('charging_point_count', 0)} trụ sạc"
+            )
+        else:
+            st.info("Chưa có snapshot. Hãy chụp tại Phạm vi mô phỏng.")
+        can_run = bool(snapshot_state)
+        if st.button("Chạy mô phỏng", type="primary", key="sub06_run_simulation", disabled=not can_run, **_FULL):
+            _run_simulation(
+                state, scenario_name, hub_id, parameters, start_time, end_time,
+                snapshot_state, operator_id=operator_id,
+            )
 
 
 def _kpi_tone(metric):
@@ -512,16 +572,35 @@ def _kpi_tone(metric):
     return ""
 
 
-def _issue_action_button(issue_code):
-    if issue_code in {"vehicle_shortage", "network_imbalance", "vehicle_concentration_imbalance"}:
-        return "Điều chuyển xe →", "Điều chuyển xe"
-    if issue_code == "charger_failure_impact":
-        return "Lập lịch sạc →", "Lập lịch sạc"
-    if issue_code in {"charging_shortage", "low_battery_risk"}:
-        return "Giám sát tài nguyên sạc →", "Giám sát tài nguyên sạc"
-    if issue_code and ("parking" in issue_code or "reservation" in issue_code):
-        return "Điều chuyển xe →", "Điều chuyển xe"
-    return None, None
+def _build_csv_report(result, hub_names):
+    report = StringIO()
+    writer = csv.writer(report)
+    writer.writerow(("Kịch bản", result.get("ui_scenario_name", result.get("scenario_name", ""))))
+    writer.writerow(("Hub", hub_names.get(result.get("hub_id"), result.get("hub_id", ""))))
+    writer.writerow(("Khung giờ", result.get("time_window", "")))
+    writer.writerow(())
+    writer.writerow(("Chỉ số", "Trước mô phỏng", "Sau mô phỏng", "Đơn vị"))
+    for metric in result.get("metrics", []):
+        writer.writerow(
+            (metric.get("label", ""), metric.get("before", ""), metric.get("after", ""), metric.get("unit", ""))
+        )
+    writer.writerow(())
+    writer.writerow(("Khuyến nghị", "Khả thi", "Lý do"))
+    for recommendation in result.get("recommendations", []):
+        writer.writerow(
+            (recommendation.get("action", ""), recommendation.get("feasibility", ""), recommendation.get("reason", ""))
+        )
+    return "\ufeff" + report.getvalue()
+
+
+def _operator_page_label(recommendation):
+    labels = {
+        "dispatch": "Điều chuyển xe",
+        "network": "Tổng quan mạng lưới",
+        "charging": "Lập lịch sạc",
+        "resources": "Giám sát tài nguyên sạc",
+    }
+    return labels.get(recommendation.get("nav_target"))
 
 
 def _render_result(result, hubs):
@@ -537,7 +616,6 @@ def _render_result(result, hubs):
     )
 
     metrics = result.get("metrics", [])
-    visible_metrics = metrics[:3]
     left, right = st.columns([0.85, 1.75])
 
     with left:
@@ -582,7 +660,7 @@ def _render_result(result, hubs):
 
     with right:
         cards = ['<div class="s6-kpis">']
-        for metric in visible_metrics:
+        for metric in metrics:
             before = _format_value(metric.get("before"), metric.get("unit", ""))
             after = _format_value(metric.get("after"), metric.get("unit", ""))
             tone = _kpi_tone(metric)
@@ -597,7 +675,7 @@ def _render_result(result, hubs):
         st.markdown("".join(cards), unsafe_allow_html=True)
 
         with st.container(border=True, key="s6_panel_impact"):
-            st.markdown('<div class="s6-sec-title">Phân tích tác động & khuyến nghị điều phối</div>', unsafe_allow_html=True)
+            st.markdown('<div class="s6-sec-title">Tác động và khuyến nghị</div>', unsafe_allow_html=True)
             recommendations = result.get("recommendations", [])
             for index, issue in enumerate(result.get("issues", [])):
                 severity = issue.get("severity", "low")
@@ -611,37 +689,39 @@ def _render_result(result, hubs):
                         "</div>",
                         unsafe_allow_html=True,
                     )
-                    if index < len(recommendations):
-                        rec = recommendations[index]
-                        btn_label, nav_target = _issue_action_button(issue.get("code"))
-                        with st.container(border=True, key=f"s6_rec_box_{index}"):
-                            if btn_label:
-                                r_txt, r_btn = _cols([3.2, 1.5], vertical_alignment="center")
-                            else:
-                                r_txt, r_btn = st.container(), None
-                            r_txt.markdown(
-                                '<div class="s6-recommend-label">Khuyến nghị từ hệ thống</div>'
-                                f'<div class="s6-recommend-action">{escape(str(rec.get("action", "")))}</div>'
-                                f'<div class="s6-recommend-reason">{escape(str(rec.get("reason", "")))}</div>',
-                                unsafe_allow_html=True,
+            if recommendations:
+                st.markdown('<div class="s6-sec-title">Khuyến nghị</div>', unsafe_allow_html=True)
+                for index, recommendation in enumerate(recommendations):
+                    with st.container(border=True, key=f"s6_rec_box_{index}"):
+                        label, button = _cols([3.2, 1.5], vertical_alignment="center")
+                        label.markdown(
+                            '<div class="s6-recommend-label">Khả thi: '
+                            f'{escape(str(recommendation.get("feasibility", "Cần Operator đánh giá")))}</div>'
+                            f'<div class="s6-recommend-action">{escape(str(recommendation.get("action", "")))}</div>'
+                            f'<div class="s6-recommend-reason">{escape(str(recommendation.get("reason", "")))}</div>',
+                            unsafe_allow_html=True,
+                        )
+                        page_label = _operator_page_label(recommendation)
+                        if page_label:
+                            button.button(
+                                f"{page_label} →",
+                                type="primary",
+                                key=f"sub06_rec_go_{index}",
+                                on_click=_go_operator_page,
+                                args=(page_label, result.get("hub_id")),
+                                **_FULL,
                             )
-                            if r_btn is not None:
-                                r_btn.button(
-                                    btn_label,
-                                    type="primary",
-                                    key=f"sub06_rec_go_{index}",
-                                    on_click=_go_operator_page,
-                                    args=(nav_target, result.get("hub_id")),
-                                    **_FULL,
-                                )
-                    elif index == 0 and not recommendations and result.get("infeasibility_reason"):
-                        with st.container(border=True, key="s6_rec_box_infeasible"):
-                            st.markdown(
-                                '<div class="s6-recommend-label">Đánh giá tính khả thi</div>'
-                                f'<div class="s6-recommend-reason">{escape(str(result["infeasibility_reason"]))}</div>',
-                                unsafe_allow_html=True,
-                            )
+            elif result.get("infeasibility_reason"):
+                st.warning(result["infeasibility_reason"])
 
+        st.download_button(
+            "Tải báo cáo CSV",
+            data=_build_csv_report(result, hub_names),
+            file_name=f"what-if-{result.get('scenario_id', 'simulation')}.csv",
+            mime="text/csv",
+            key="sub06_download_csv",
+            **_FULL,
+        )
         st.caption("Kết quả được tính từ bản chụp dữ liệu và lưu trong sandbox.")
         with st.expander("Giả định của lần mô phỏng"):
             for assumption in result.get("assumptions", []):

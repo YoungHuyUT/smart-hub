@@ -42,6 +42,18 @@ def _requests(state):
     return [*state["charging_requests"], *state.get("shared_charging_requests", [])]
 
 
+def _set_request_status(state, request, status, **updates):
+    if request.get("reservation_id"):
+        from modules.sub03.service import set_charging_request_status
+
+        return set_charging_request_status(
+            state, request["request_id"], status, **updates
+        )
+    request.update(updates)
+    request["status"] = status
+    return request
+
+
 def _date(value, anchor=None):
     """Resolve HH:MM on the anchor date, rolling overnight when needed."""
     if isinstance(value, datetime):
@@ -203,6 +215,12 @@ def _validate_request_resources(state, req, require_check_in=False):
     if not req.get("vehicle_id"):
         raise ValueError("Thiếu phiếu đỗ của xe cá nhân.")
     vehicle = _find(state["vehicles"], "vehicle_id", req["vehicle_id"])
+    if any(
+        order.get("status") in ("PREPARING", "TRANSITING")
+        and vehicle["vehicle_id"] in order.get("vehicle_ids", [])
+        for order in state.get("dispatch_orders", [])
+    ):
+        raise ValueError("Xe đang được giữ cho lệnh điều chuyển và chưa thể xếp lịch sạc.")
     if vehicle["hub_id"] != req["hub_id"] or vehicle.get("incident_blocked") or vehicle["status"] in ("IN_USE", "UNAVAILABLE"):
         raise ValueError("Xe dùng chung đang được sử dụng, bị khóa hoặc không còn ở Hub đặt lịch.")
     return None
@@ -364,7 +382,7 @@ def confirm_charging_schedule(state, schedule_id, idempotency_key=None):
         s["confirmed_at"] = _now().isoformat(timespec="seconds")
         if idempotency_key:
             s["idempotency_key"] = idempotency_key
-        req["status"] = CHARGING_REQUEST_CONFIRMED
+        _set_request_status(state, req, CHARGING_REQUEST_CONFIRMED)
         point["status"] = CHARGING_POINT_RESERVED
         return s.copy()
 
@@ -386,9 +404,21 @@ def _refresh_point(state, point_id):
         p["status"] = CHARGING_POINT_AVAILABLE
 
 
+def set_charging_point_incident_blocked(state, point_id: str, blocked: bool) -> None:
+    point = _find(state["charging_points"], "charging_point_id", point_id)
+    if blocked:
+        point["incident_blocked"] = True
+        if point["status"] in (CHARGING_POINT_AVAILABLE, CHARGING_POINT_RESERVED):
+            point["status"] = CHARGING_POINT_UNAVAILABLE
+        return
+    point.pop("incident_blocked", None)
+    point["status"] = CHARGING_POINT_AVAILABLE
+    _refresh_point(state, point_id)
+
+
 def _close_request(state, req, now):
-    req["status"] = CHARGING_REQUEST_CANCELLED
-    req["cancelled_at"] = now.isoformat(timespec="seconds")
+    updates = {"cancelled_at": now.isoformat(timespec="seconds")}
+    _set_request_status(state, req, CHARGING_REQUEST_CANCELLED, **updates)
     if req.get("vehicle_id"):
         vehicle = _find(state["vehicles"], "vehicle_id", req["vehicle_id"])
         departure = req.get("departure_time")
@@ -397,7 +427,8 @@ def _close_request(state, req, now):
         follow_up = receive_shared_vehicle_charging_need(
             state, vehicle["vehicle_id"], vehicle["battery_level"], departure
         )
-        req["follow_up_request_id"] = follow_up["request_id"]
+        updates["follow_up_request_id"] = follow_up["request_id"]
+        _set_request_status(state, req, CHARGING_REQUEST_CANCELLED, **updates)
 
 
 def _close_schedule(state, schedule, status, now):
@@ -503,7 +534,7 @@ def update_charging_progress(state, schedule_id, progress):
         s["progress"] = value
         s["status"] = "COMPLETED" if value == 100 else "IN_USE"
         if value == 100:
-            req["status"] = "COMPLETED"
+            _set_request_status(state, req, "COMPLETED")
         _refresh_point(state, s["charging_point_id"])
         return s.copy()
 
@@ -521,7 +552,7 @@ def get_charging_resources(state, hub_id):
                 schedules.append(dict(s, status="CANCELLED", needs_reschedule=False))
                 continue
             pt = points_by_id.get(s["charging_point_id"], {})
-            affected = s["status"] == "CONFIRMED" and (
+            affected = s["status"] in ACTIVE and (
                 pt.get("status") == "UNAVAILABLE" or bool(pt.get("incident_blocked"))
             )
             vehicle_label = req.get("vehicle_id") or req.get("license_plate") or "—"
@@ -662,7 +693,7 @@ def confirm_charging_plan(state, drafts, idempotency_key):
             request = _find(_requests(state), "request_id", result["request_id"])
             point = _find(state["charging_points"], "charging_point_id", result["charging_point_id"])
             schedule.update(result)
-            request["status"] = CHARGING_REQUEST_CONFIRMED
+            _set_request_status(state, request, CHARGING_REQUEST_CONFIRMED)
             point["status"] = CHARGING_POINT_RESERVED
         state.setdefault("charging_plan_confirmations", {})[idempotency_key] = {
             "fingerprint": fingerprint,

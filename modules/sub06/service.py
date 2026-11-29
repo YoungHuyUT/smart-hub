@@ -50,6 +50,7 @@ SCENARIOS: tuple[dict[str, str], ...] = (
 _BATTERY_PER_TRIP = 8
 _BATTERY_PER_CHARGE = 15
 _LOW_BATTERY_THRESHOLD = 25
+_MIN_OPERATING_BATTERY = 20
 
 
 class SimulationInputError(ValueError):
@@ -271,7 +272,7 @@ def validate_scenario_parameters(
         errors.extend(_require_int(parameters, "moved", "Số xe tập trung", 1, 500))
         if snapshot:
             source = parameters.get("source_hub_id")
-            pool = sum(v.get("status") == "AVAILABLE" for v in _hub_vehicles(snapshot, source)) if source else 0
+            pool = len(_dispatchable_vehicles(snapshot, source)) if source else 0
             if (
                 not source
                 or source == snapshot.get("selected_hub_id")
@@ -604,12 +605,12 @@ def generate_recommendations(result: dict[str, Any]) -> list[dict[str, str]]:
                 )
 
     if any(code and code.startswith("parking_utilization") for code in codes):
-        required_spaces = max(1, int(result.get("parameters", {}).get("additional_parking_occupancy", 1) or 1))
-        alternate = _find_parking_alternative(records, selected_hub_id, min(required_spaces, 1))
+        overflow = int(metrics_by_id.get("rejected_parking", {}).get("after", 0) or 0)
+        alternate = _find_parking_alternative(records, selected_hub_id, max(1, overflow))
         if alternate:
             recommendations.append(
                 {
-                    "action": f"Điều hướng nhu cầu gửi xe cá nhân sang {alternate['name']} và điều chuyển bớt xe dùng chung khỏi bãi.",
+                    "action": f"Điều hướng tối đa {max(1, overflow)} lượt gửi xe sang {alternate['name']}.",
                     "feasibility": f"Còn {alternate['available']} chỗ đỗ tại {alternate['name']}",
                     "reason": "Tránh ùn tắc lối ra vào khi bãi đỗ chạm ngưỡng giới hạn sức chứa.",
                     "nav_target": "dispatch",
@@ -619,7 +620,7 @@ def generate_recommendations(result: dict[str, Any]) -> list[dict[str, str]]:
 
     if any(code and code.startswith("reservation_utilization") for code in codes):
         requested_slots = max(1, int(result.get("parameters", {}).get("additional_vehicle_demand", 1) or 1))
-        alternate = _find_reservation_alternative(records, selected_hub_id, min(requested_slots, 1))
+        alternate = _find_reservation_alternative(records, selected_hub_id, requested_slots)
         if alternate:
             recommendations.append(
                 {
@@ -702,6 +703,17 @@ def _hub_points(snapshot: dict[str, Any], hub_id: str | None) -> list[dict[str, 
     return [p for p in snapshot["records"]["charging_points"] if p.get("hub_id") == hub_id]
 
 
+def _dispatchable_vehicles(snapshot: dict[str, Any], hub_id: str | None) -> list[dict[str, Any]]:
+    return [
+        vehicle
+        for vehicle in _hub_vehicles(snapshot, hub_id)
+        if vehicle.get("status") == "AVAILABLE"
+        and isinstance(vehicle.get("battery_level"), (int, float))
+        and not isinstance(vehicle.get("battery_level"), bool)
+        and vehicle["battery_level"] >= _MIN_OPERATING_BATTERY
+    ]
+
+
 def _pending_reservations(snapshot: dict[str, Any], hub_id: str | None) -> int:
     return sum(
         1
@@ -736,8 +748,7 @@ def _simulate_metro_surge(result: dict[str, Any]) -> None:
     snapshot = result["snapshot"]
     parameters = result["parameters"]
     hub = _selected_hub(snapshot)
-    vehicles = _hub_vehicles(snapshot, hub["hub_id"])
-    available = sum(v.get("status") == "AVAILABLE" for v in vehicles)
+    available = len(_dispatchable_vehicles(snapshot, hub["hub_id"]))
     base_demand = parameters["base_demand"]
     demand_after = ceil(base_demand * (1 + parameters["increase_percent"] / 100))
     shortage_before = max(0, base_demand - available)
@@ -761,8 +772,7 @@ def _simulate_hub_capacity(result: dict[str, Any]) -> None:
     hub = _selected_hub(snapshot)
     hub_id = hub["hub_id"]
 
-    vehicles = _hub_vehicles(snapshot, hub_id)
-    available_vehicles = sum(v.get("status") == "AVAILABLE" for v in vehicles)
+    available_vehicles = len(_dispatchable_vehicles(snapshot, hub_id))
     vehicle_demand = parameters["additional_vehicle_demand"]
     shortage_before = 0
     shortage_after = max(0, vehicle_demand - available_vehicles)
@@ -809,11 +819,13 @@ def _simulate_vehicle_concentration(result: dict[str, Any]) -> None:
     target = snapshot["selected_hub_id"]
     moved = parameters["moved"]
 
-    src_avail = sum(v.get("status") == "AVAILABLE" for v in _hub_vehicles(snapshot, source))
-    tgt_avail = sum(v.get("status") == "AVAILABLE" for v in _hub_vehicles(snapshot, target))
+    src_avail = len(_dispatchable_vehicles(snapshot, source))
+    tgt_avail = len(_dispatchable_vehicles(snapshot, target))
 
     spaces = _hub_spaces(snapshot, target)
-    parking_capacity = sum(s.get("status") != "UNAVAILABLE" for s in spaces) or 20
+    parking_capacity = sum(s.get("status") != "UNAVAILABLE" for s in spaces)
+    if not spaces:
+        parking_capacity = int(_selected_hub(snapshot).get("parking_capacity", 0) or 0)
     occupied_before = sum(s.get("status") in {"RESERVED", "IN_USE"} for s in spaces)
     occupied_after = occupied_before + moved
     rejected_after = max(0, occupied_after - parking_capacity)
@@ -929,7 +941,13 @@ def _find_vehicle_donor(
     hubs = {hub.get("hub_id"): hub for hub in records.get("hubs", [])}
     counts: dict[str, int] = {}
     for vehicle in records.get("vehicles", []):
-        if vehicle.get("status") == "AVAILABLE":
+        battery = vehicle.get("battery_level")
+        if (
+            vehicle.get("status") == "AVAILABLE"
+            and isinstance(battery, (int, float))
+            and not isinstance(battery, bool)
+            and battery >= _MIN_OPERATING_BATTERY
+        ):
             counts[vehicle.get("hub_id")] = counts.get(vehicle.get("hub_id"), 0) + 1
     candidates = [
         {
@@ -938,7 +956,7 @@ def _find_vehicle_donor(
             "available": count,
         }
         for hub_id, count in counts.items()
-        if hub_id != selected_hub_id and count >= min(shortage, 1) + 1
+        if hub_id != selected_hub_id and count >= shortage + 1
     ]
     return max(candidates, key=lambda item: item["available"], default=None)
 
@@ -973,7 +991,7 @@ def _find_charging_alternative(
     hubs = {hub.get("hub_id"): hub for hub in records.get("hubs", [])}
     counts: dict[str, int] = {}
     for point in records.get("charging_points", []):
-        if point.get("status") == "AVAILABLE":
+        if point.get("status") == "AVAILABLE" and point.get("data_validity", "VALID") == "VALID":
             counts[point.get("hub_id")] = counts.get(point.get("hub_id"), 0) + 1
     candidates = [
         {

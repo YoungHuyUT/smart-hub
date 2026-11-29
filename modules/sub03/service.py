@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, time, timedelta
 from typing import Any
+from uuid import uuid4
 
 from shared.enums import (
     CHARGING_REQUEST_CANCELLED,
@@ -19,9 +20,104 @@ from shared.enums import (
     PARKING_RESERVATION_EXPIRED,
     PARKING_UNAVAILABLE,
 )
-from shared.state import atomic, incoming_spaces, point_validity
+from shared.state import atomic, free_spaces, incoming_spaces, point_validity
 
 TEMPORARY_HOLD_TTL_MINUTES = 5
+
+
+@atomic
+def reserve_dispatch_spaces(state, order_id: str, hub_id: str, count: int) -> list[str]:
+    if not order_id or not isinstance(count, int) or count < 1:
+        raise ValueError("Lệnh điều chuyển hoặc số chỗ giữ không hợp lệ.")
+    holds = state.setdefault("dispatch_space_holds", [])
+    existing = [h for h in holds if h["order_id"] == order_id and h["status"] == "HELD"]
+    if existing:
+        if len(existing) != count or any(h["hub_id"] != hub_id for h in existing):
+            raise ValueError("Lệnh đã giữ số chỗ khác với yêu cầu.")
+        return [h["space_id"] for h in existing]
+    spaces = free_spaces(state, hub_id)
+    if len(spaces) < count:
+        raise ValueError("Hub đích không còn đủ chỗ đỗ để giữ cho lệnh điều chuyển.")
+    selected = spaces[:count]
+    holds.extend(
+        {"order_id": order_id, "hub_id": hub_id, "space_id": space["space_id"], "status": "HELD"}
+        for space in selected
+    )
+    return [space["space_id"] for space in selected]
+
+
+@atomic
+def release_dispatch_spaces(state, order_id: str) -> int:
+    released = 0
+    for hold in state.setdefault("dispatch_space_holds", []):
+        if hold["order_id"] == order_id and hold["status"] == "HELD":
+            hold["status"] = "RELEASED"
+            released += 1
+    return released
+
+
+@atomic
+def occupy_dispatch_space(state, order_id: str, space_id: str, vehicle_id: str) -> dict[str, Any]:
+    hold = next(
+        (h for h in state.setdefault("dispatch_space_holds", []) if h["order_id"] == order_id and h["space_id"] == space_id),
+        None,
+    )
+    space = _find_space(state, space_id)
+    if hold and hold["status"] == "OCCUPIED" and space and space.get("vehicle_id") == vehicle_id:
+        return space
+    if hold is None or hold["status"] != "HELD" or space is None:
+        raise ValueError("Lệnh không còn giữ ô đỗ này tại Hub đích.")
+    if space.get("incident_blocked") or space["status"] != PARKING_AVAILABLE:
+        raise ValueError("Ô đỗ điều chuyển đã bị khóa hoặc không còn trống.")
+    space.update(status=PARKING_IN_USE, vehicle_id=vehicle_id)
+    hold["status"] = "OCCUPIED"
+    return space
+
+
+@atomic
+def release_vehicle_space(state, vehicle_id: str) -> bool:
+    for space in state["parking_spaces"]:
+        if space.get("vehicle_id") == vehicle_id:
+            space.pop("vehicle_id", None)
+            space["status"] = PARKING_UNAVAILABLE if space.get("incident_blocked") else PARKING_AVAILABLE
+            return True
+    return False
+
+
+@atomic
+def park_vehicle(state, hub_id: str, vehicle_id: str) -> dict[str, Any] | None:
+    spaces = free_spaces(state, hub_id)
+    if not spaces:
+        return None
+    space = spaces[0]
+    space.update(status=PARKING_IN_USE, vehicle_id=vehicle_id)
+    return space
+
+
+@atomic
+def set_parking_space_incident_blocked(state, space_id: str, blocked: bool) -> None:
+    space = _find_space(state, space_id)
+    if space is None:
+        raise ValueError(f"Không tìm thấy ô đỗ {space_id}.")
+    if blocked:
+        space["incident_blocked"] = True
+        if space["status"] in (PARKING_AVAILABLE, PARKING_RESERVED):
+            space["status"] = PARKING_UNAVAILABLE
+        return
+    space.pop("incident_blocked", None)
+    reservation = next(
+        (
+            row for row in state.get("parking_reservations", [])
+            if row["space_id"] == space_id and row["status"] in ("RESERVED", "IN_USE")
+        ),
+        None,
+    )
+    if reservation:
+        space["status"] = reservation["status"]
+    elif space.get("vehicle_id"):
+        space["status"] = PARKING_IN_USE
+    else:
+        space["status"] = PARKING_AVAILABLE
 
 
 def _now() -> datetime:
@@ -88,42 +184,14 @@ def _find_hub(state: dict[str, Any], hub_id: str) -> dict[str, Any] | None:
     return next((h for h in state["hubs"] if h["hub_id"] == hub_id), None)
 
 
-def _notify_sub04_receive(state: dict[str, Any], request_id: str) -> None:
-    """Safely notify SUB-04 about a new PENDING charging request."""
-    try:
-        from modules.sub04 import service as sub04_service
-
-        if hasattr(sub04_service, "receive_charging_request"):
-            try:
-                sub04_service.receive_charging_request(state, request_id)
-            except TypeError:
-                sub04_service.receive_charging_request(request_id)
-    except Exception:
-        pass
-
-
 def _notify_sub04_cancel(state: dict[str, Any], request_id: str) -> tuple[bool, str]:
-    """Safely ask SUB-04 to release any confirmed charging schedule/allocation."""
+    """Ask SUB-04 to release any confirmed charging schedule/allocation."""
     try:
-        from modules.sub04 import service as sub04_service
+        from modules.sub04.service import cancel_charging_request
 
-        for fn_name in ("cancel_charging_request", "cancel_charging_schedule"):
-            if hasattr(sub04_service, fn_name):
-                fn = getattr(sub04_service, fn_name)
-                try:
-                    res = fn(state, request_id)
-                except TypeError:
-                    res = fn(request_id)
-                if isinstance(res, tuple) and len(res) == 2:
-                    return bool(res[0]), str(res[1])
-                return True, "Đã giải phóng lịch sạc bên SUB-04."
+        return cancel_charging_request(state, request_id)
     except Exception as exc:
         return False, f"Lỗi khi liên hệ SUB-04: {exc}"
-
-    for sch in state.get("charging_schedules", []):
-        if sch.get("request_id") == request_id and sch.get("status") not in ("IN_USE", "COMPLETED", "CANCELLED"):
-            sch["status"] = "CANCELLED"
-    return True, "Đã cập nhật trạng thái hủy yêu cầu sạc."
 
 
 @atomic
@@ -249,7 +317,7 @@ def create_temporary_hold(
     if space_id in held_space_ids or space_id in incoming_spaces(state):
         raise ValueError(f"Ô đỗ {space_id} đang được giữ tạm hoặc chờ xe điều chuyển đến.")
 
-    hold_id = f"HOLD-{space_id}-{int(current_time.timestamp()) % 10000:04d}"
+    hold_id = f"HOLD-{uuid4().hex[:12].upper()}"
     hold = {
         "hold_id": hold_id,
         "space_id": space_id,
@@ -292,6 +360,17 @@ def confirm_parking_reservation(
 ) -> dict[str, Any]:
     """Confirm a valid temporary hold into an official ParkingReservation."""
     current_time = now or _now()
+    existing_reservation = next(
+        (
+            reservation
+            for reservation in state["parking_reservations"]
+            if reservation.get("hold_id") == hold_id
+            and reservation.get("student_id") == student_id
+        ),
+        None,
+    )
+    if existing_reservation is not None:
+        return existing_reservation
     clean_expired_holds(state, current_time)
 
     holds = state.setdefault("temporary_holds", [])
@@ -334,6 +413,7 @@ def confirm_parking_reservation(
     hub = _find_hub(state, space["hub_id"])
     reservation = {
         "reservation_id": reservation_id,
+        "hold_id": hold_id,
         "student_id": student_id,
         "hub_id": space["hub_id"],
         "hub_name": hub["name"] if hub else space["hub_id"],
@@ -567,7 +647,6 @@ def create_charging_request(
         )
 
     state["charging_requests"].append(charging_request)
-    _notify_sub04_receive(state, request_id)
     return charging_request
 
 
@@ -577,6 +656,27 @@ def get_student_charging_requests(
     """Return all charging requests submitted by a student, newest first."""
     records = [r for r in state["charging_requests"] if r["student_id"] == student_id]
     return sorted(records, key=lambda item: item["created_at"], reverse=True)
+
+
+@atomic
+def set_charging_request_status(
+    state: dict[str, Any], request_id: str, status: str, **updates: Any
+) -> dict[str, Any]:
+    request = next(
+        (row for row in state["charging_requests"] if row["request_id"] == request_id),
+        None,
+    )
+    if request is None:
+        raise ValueError(f"Không tìm thấy yêu cầu sạc {request_id} thuộc SUB-03.")
+    transitions = {
+        CHARGING_REQUEST_PENDING: {CHARGING_REQUEST_CONFIRMED, CHARGING_REQUEST_CANCELLED, "REJECTED"},
+        CHARGING_REQUEST_CONFIRMED: {CHARGING_REQUEST_CANCELLED, "COMPLETED"},
+    }
+    if status != request["status"] and status not in transitions.get(request["status"], set()):
+        raise ValueError(f"Không thể chuyển yêu cầu sạc từ {request['status']} sang {status}.")
+    request.update(updates)
+    request["status"] = status
+    return request
 
 
 @atomic

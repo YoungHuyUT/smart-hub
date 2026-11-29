@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime, timedelta
+import hashlib
 import unittest
+from unittest.mock import patch
 
 from modules.sub01 import service as sub01
 from modules.sub02 import service as sub02
@@ -27,9 +29,9 @@ class FullSubmissionSuiteTests(unittest.TestCase):
         ok, _, user = auth.sign_in(self.state, "student", "123")
         self.assertTrue(ok)
         self.assertEqual(user["role"], "Student")
-        # Stored password must be hashed, never plaintext
+        self.assertEqual(user["display_name"], "Hồ Nguyễn Thùy Dung")
         for u in self.state["users"]:
-            self.assertTrue(u["password"].startswith("sha256$"))
+            self.assertTrue(u["password"].startswith("pbkdf2_sha256$"))
             self.assertNotEqual(u["password"], "123")
 
         # Cannot self-register as Operator
@@ -52,6 +54,16 @@ class FullSubmissionSuiteTests(unittest.TestCase):
         self.assertEqual(created["user_id"], "STU-002")
         ok_login, _, _ = auth.sign_in(self.state, "newstu", "secret123")
         self.assertTrue(ok_login)
+
+    def test_legacy_password_hash_is_upgraded_after_login(self) -> None:
+        auth._ensure_users(self.state)
+        user = self.state["users"][0]
+        user["password"] = f"sha256${hashlib.sha256(b'123').hexdigest()}"
+
+        ok, _, _ = auth.sign_in(self.state, "student", "123")
+
+        self.assertTrue(ok)
+        self.assertTrue(user["password"].startswith("pbkdf2_sha256$"))
 
     # ------------------------------------------------------------------
     # SUB-01: UC-01, UC-02, UC-03-01, UC-03-02 & TC-SUB01 boundary
@@ -134,6 +146,36 @@ class FullSubmissionSuiteTests(unittest.TestCase):
         self.assertTrue(ok_ret["ok"])
         self.assertEqual(replacement_veh["status"], "AVAILABLE")
         self.assertEqual(replacement_veh["hub_id"], "HUB-03")
+
+    def test_sub02_return_fault_report_failure_does_not_partially_return_vehicle(self) -> None:
+        reservation = sub01.create_reservation(self.state, "STU-001", "HUB-01")
+        vehicle = sub02.get_available_vehicles_at_hub(self.state, "HUB-01")[0]
+        pickup = sub02.pickup_vehicle(
+            self.state,
+            "STU-001",
+            reservation["reservation_id"],
+            vehicle["vehicle_id"],
+            reservation["pickup_code"],
+        )
+        before = deepcopy(self.state)
+
+        with patch.object(
+            sub05,
+            "create_or_update_incident",
+            side_effect=RuntimeError("incident service unavailable"),
+        ):
+            result = sub02.return_vehicle(
+                self.state,
+                "STU-001",
+                pickup["trip"]["trip_id"],
+                "HUB-02",
+                65,
+                fault_description="Brake failure",
+            )
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status"], "INCIDENT_REPORT_FAILED")
+        self.assertEqual(self.state, before)
 
     # ------------------------------------------------------------------
     # SUB-03: TC-SUB03-001..005 & Same-Minute Clock-Drift Resilience
@@ -219,6 +261,7 @@ class FullSubmissionSuiteTests(unittest.TestCase):
             self.state, "STU-001", res_h2["reservation_id"], transit_vid, res_h2["pickup_code"]
         )
         self.assertFalse(blocked_pickup["ok"])
+        self.assertTrue(sub05.depart_dispatch_order(disp["order"]["order_id"])["ok"])
         arrived = sub05.complete_dispatch_order(disp["order"]["order_id"])
         self.assertTrue(arrived["ok"])
         moved_veh = next(v for v in self.state["vehicles"] if v["vehicle_id"] == transit_vid)
@@ -302,6 +345,37 @@ class FullSubmissionSuiteTests(unittest.TestCase):
         )
         self.assertEqual(r_infeasible["recommendations"], [])
         self.assertIsNotNone(r_infeasible["infeasibility_reason"])
+
+    def test_sub06_recommendations_require_enough_source_capacity(self) -> None:
+        state = reset_state()
+        metro_snapshot = sub06.get_network_snapshot(state, "HUB-01")
+        shortage = sub06.run_simulation(
+            "metro_demand_surge",
+            {"base_demand": 6, "increase_percent": 200},
+            metro_snapshot,
+        )
+        self.assertEqual(shortage["recommendations"], [])
+        self.assertIsNotNone(shortage["infeasibility_reason"])
+
+        parking_state = reset_state()
+        for space in parking_state["parking_spaces"]:
+            if space["hub_id"] != "HUB-03" and space["status"] == "AVAILABLE":
+                space["status"] = "IN_USE"
+        remaining = [
+            space
+            for space in parking_state["parking_spaces"]
+            if space["hub_id"] == "HUB-01" and space["status"] == "IN_USE"
+        ]
+        for space in remaining[:2]:
+            space["status"] = "AVAILABLE"
+        parking_snapshot = sub06.get_network_snapshot(parking_state, "HUB-03")
+        parking = sub06.run_simulation(
+            "hub_near_capacity",
+            {"additional_vehicle_demand": 0, "additional_parking_occupancy": 20},
+            parking_snapshot,
+        )
+        self.assertEqual(parking["recommendations"], [])
+        self.assertIsNotNone(parking["infeasibility_reason"])
 
 
 if __name__ == "__main__":

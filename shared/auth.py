@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import inspect
+import secrets
 from typing import Any
 
 from shared.enums import (
@@ -11,24 +13,38 @@ from shared.enums import (
     ROLE_PRIVATE_EV_STUDENT,
     ROLE_STUDENT,
 )
-from shared.state import get_state
+from shared.state import atomic, get_state
 
 AUTH_USER_KEY = "auth_current_user"
 AUTH_VIEW_KEY = "auth_screen_view"  # "welcome" | "signin" | "signup"
 
 VALID_ROLES = [ROLE_STUDENT, ROLE_PRIVATE_EV_STUDENT]
 MIN_PASSWORD_LENGTH = 8
+PASSWORD_HASH_ITERATIONS = 310_000
 
 
 def _hash_password(raw: str) -> str:
-    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
-    return f"sha256${digest}"
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", raw.encode("utf-8"), salt, PASSWORD_HASH_ITERATIONS)
+    return f"pbkdf2_sha256${PASSWORD_HASH_ITERATIONS}${salt.hex()}${digest.hex()}"
 
 
 def _verify_password(stored: str, raw: str) -> bool:
-    if stored.startswith("sha256$"):
-        return stored == _hash_password(raw)
-    return stored == raw
+    try:
+        algorithm, iterations, salt_hex, digest_hex = stored.split("$")
+        if algorithm != "pbkdf2_sha256":
+            return False
+        rounds = int(iterations)
+        if not 1 <= rounds <= PASSWORD_HASH_ITERATIONS * 10:
+            return False
+        digest = hashlib.pbkdf2_hmac(
+            "sha256", raw.encode("utf-8"), bytes.fromhex(salt_hex), rounds
+        )
+        return hmac.compare_digest(digest.hex(), digest_hex)
+    except (ValueError, TypeError):
+        if isinstance(stored, str) and stored.startswith("sha256$"):
+            return hmac.compare_digest(stored, f"sha256${hashlib.sha256(raw.encode('utf-8')).hexdigest()}")
+        return isinstance(stored, str) and hmac.compare_digest(stored, raw)
 
 
 def _stretch_kw(st_mod: Any) -> dict[str, Any]:
@@ -46,7 +62,7 @@ _DEFAULT_USERS: list[dict[str, str]] = [
         "email": "student@vnu.edu.vn",
         "password": _hash_password("123"),
         "role": ROLE_STUDENT,
-        "display_name": "Nguyễn Minh Khoa",
+        "display_name": "Hồ Nguyễn Thùy Dung",
     },
     {
         "user_id": "PSTU-001",
@@ -192,7 +208,11 @@ div[data-testid="stTextInput"] input {
 def _ensure_users(state: dict[str, Any]) -> list[dict[str, str]]:
     if "users" not in state:
         state["users"] = [dict(u) for u in _DEFAULT_USERS]
-    return state["users"]
+    users = state["users"]
+    student = next((user for user in users if user.get("user_id") == "STU-001"), None)
+    if student is not None:
+        student["display_name"] = "Hồ Nguyễn Thùy Dung"
+    return users
 
 
 def _generate_user_id(users: list[dict[str, str]], role: str) -> str:
@@ -205,6 +225,7 @@ def _generate_user_id(users: list[dict[str, str]], role: str) -> str:
     return f"{prefix}-{count:03d}"
 
 
+@atomic
 def sign_in(state: dict[str, Any], username: str, password: str) -> tuple[bool, str, dict[str, str] | None]:
     identifier = (username or "").strip().lower()
     password = (password or "").strip()
@@ -222,6 +243,8 @@ def sign_in(state: dict[str, Any], username: str, password: str) -> tuple[bool, 
     )
     if user is None or not _verify_password(user.get("password", ""), password):
         return False, "Sai email hoặc mật khẩu.", None
+    if not user["password"].startswith("pbkdf2_sha256$"):
+        user["password"] = _hash_password(password)
 
     session_user = {
         "user_id": user["user_id"],
@@ -233,6 +256,7 @@ def sign_in(state: dict[str, Any], username: str, password: str) -> tuple[bool, 
     return True, f"Đăng nhập thành công ({user['display_name']}).", session_user
 
 
+@atomic
 def sign_up(
     state: dict[str, Any],
     username: str,
@@ -321,6 +345,13 @@ def render_auth(
 
     current_user: dict[str, str] | None = st.session_state.get(AUTH_USER_KEY)
     if current_user is not None:
+        stored_user = next(
+            (user for user in app_state["users"] if user.get("user_id") == current_user.get("user_id")),
+            None,
+        )
+        if stored_user is not None:
+            current_user = {**current_user, "display_name": stored_user["display_name"]}
+            st.session_state[AUTH_USER_KEY] = current_user
         if render_sidebar and current_user.get("role") == ROLE_OPERATOR:
             with st.sidebar:
                 st.markdown("### Tài khoản")
@@ -434,11 +465,6 @@ def render_auth(
 
         r1, r2 = st.columns([1.3, 1])
         r1.checkbox("Ghi nhớ đăng nhập", value=True, key="si_remember")
-        r2.markdown(
-            '<div style="text-align:right;padding-top:6px;font-size:0.84rem;font-weight:700;color:#0F172A;">Quên mật khẩu?</div>',
-            unsafe_allow_html=True,
-        )
-
         if st.button("Đăng nhập", type="primary", key="si_submit_btn", **kw):
             ok, msg, user = sign_in(app_state, username, password)
             if ok and user is not None:

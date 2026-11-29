@@ -21,6 +21,7 @@ STALE_AFTER_MINUTES = 30
 DISPATCH_TRAVEL_MINUTES = 15
 MIN_OPERATING_BATTERY = 20
 
+DISPATCH_PREPARING = "PREPARING"
 DISPATCH_TRANSITING = "TRANSITING"
 DISPATCH_COMPLETED = "COMPLETED"
 DISPATCH_CANCELLED = "CANCELLED"
@@ -85,14 +86,9 @@ def _metric(free: int, total: int, reliable: bool = True) -> dict[str, Any]:
 
 def _refresh_reservations() -> None:
     """Ask SUB-01 to expire old reservations so held-vehicle counts are fresh."""
-    try:
-        from modules.sub01 import service as sub01_service
+    from modules.sub01.service import expire_pending_reservations
 
-        expire = getattr(sub01_service, "expire_pending_reservations", None)
-        if callable(expire):
-            expire(get_state())
-    except Exception:
-        pass
+    expire_pending_reservations(get_state())
 
 
 def refresh(operator_id: str | None = None) -> None:
@@ -126,7 +122,7 @@ def _point_label(point_id: str) -> str:
 def _transit_vehicle_ids(exclude_order_id: str | None = None) -> set[str]:
     ids: set[str] = set()
     for order in get_state()["dispatch_orders"]:
-        if order["status"] == DISPATCH_TRANSITING and order["order_id"] != exclude_order_id:
+        if order["status"] in (DISPATCH_PREPARING, DISPATCH_TRANSITING) and order["order_id"] != exclude_order_id:
             ids.update(order["vehicle_ids"])
     return ids
 
@@ -150,14 +146,16 @@ def eta_minutes_left(order: dict[str, Any]) -> int:
 
 def _hub_rows() -> list[dict[str, Any]]:
     state = get_state()
+    from modules.sub01.service import get_hub_list
+
+    student_hubs = {hub["hub_id"]: hub for hub in get_hub_list(state)}
     in_transit = _transit_vehicle_ids()
     now = _now_dt()
     rows: list[dict[str, Any]] = []
     for hub in state["hubs"]:
         hid = hub["hub_id"]
         vehicles = [v for v in state["vehicles"] if v["hub_id"] == hid]
-        spaces = [p for p in state["parking_spaces"] if p["hub_id"] == hid]
-        points = [c for c in state["charging_points"] if c["hub_id"] == hid]
+        student_hub = student_hubs[hid]
 
         healthy_avail = [
             v
@@ -165,24 +163,24 @@ def _hub_rows() -> list[dict[str, Any]]:
             if v["status"] == enums.VEHICLE_AVAILABLE and not v.get("incident_blocked")
         ]
         transiting = sum(1 for v in healthy_avail if v["vehicle_id"] in in_transit)
+        available = student_hub["available_vehicle_count"]
         pool = len(healthy_avail) - transiting
         held = max(0, min(int(hub.get("reserved_slot_count", 0)), pool))
-        free = pool - held
 
         validity = hub_validity(state, hub, now)
         reliable = validity == "VALID"
-        free_chargers = sum(
-            1
-            for c in points
-            if c["status"] == enums.CHARGING_POINT_AVAILABLE
-            and not c.get("incident_blocked")
-            and point_validity(c, now) == "VALID"
-        )
-
         metrics = {
-            "vehicles": _metric(free, len(vehicles), reliable=reliable),
-            "parking": _metric(len(free_spaces(state, hid)), len(spaces), reliable=reliable),
-            "charging": _metric(free_chargers, len(points), reliable=reliable),
+            "vehicles": _metric(available, student_hub["total_vehicle_count"], reliable=reliable),
+            "parking": _metric(
+                student_hub["available_parking_space_count"],
+                student_hub["total_parking_space_count"],
+                reliable=reliable,
+            ),
+            "charging": _metric(
+                student_hub["available_charging_point_count"],
+                student_hub["total_charging_point_count"],
+                reliable=reliable,
+            ),
         }
         flags = [key for key, m in metrics.items() if m["near"]]
         unavailable_veh = sum(
@@ -203,7 +201,7 @@ def _hub_rows() -> list[dict[str, Any]]:
                 "data_updated_at": hub.get("data_updated_at"),
                 "counts": {
                     "total": len(vehicles),
-                    "free": free,
+                    "free": available,
                     "in_use": _count(vehicles, enums.VEHICLE_IN_USE),
                     "charging": _count(vehicles, enums.VEHICLE_CHARGING),
                     "unavailable": unavailable_veh,
@@ -385,8 +383,9 @@ def get_hub_detail(hub_id: str) -> dict[str, Any] | None:
         "charging_points": points,
         "incoming_orders": [
             {**o, "minutes_left": eta_minutes_left(o)}
-            for o in get_dispatch_orders(DISPATCH_TRANSITING)
-            if o["target_hub_id"] == hub_id
+            for o in get_dispatch_orders()
+            if o["status"] in (DISPATCH_PREPARING, DISPATCH_TRANSITING)
+            and o["target_hub_id"] == hub_id
         ],
         "incidents": [i for i in get_incident_views() if i["hub_id"] == hub_id],
     }
@@ -403,13 +402,13 @@ def get_receiving_capacity(hub_id: str) -> dict[str, int]:
     incoming = sum(
         len(o["vehicle_ids"])
         for o in state["dispatch_orders"]
-        if o["status"] == DISPATCH_TRANSITING and o["target_hub_id"] == hub_id
+        if o["status"] in (DISPATCH_PREPARING, DISPATCH_TRANSITING) and o["target_hub_id"] == hub_id
     )
     legacy = sum(
         len(o["vehicle_ids"])
         for o in state["dispatch_orders"]
         if o["target_hub_id"] == hub_id
-        and o["status"] == DISPATCH_TRANSITING
+        and o["status"] in (DISPATCH_PREPARING, DISPATCH_TRANSITING)
         and not o.get("space_ids")
     )
     return {
@@ -554,7 +553,7 @@ def create_dispatch_order(
     quantities: dict[str, int] | None = None,
     created_by: str | None = None,
 ) -> dict[str, Any]:
-    """Validate and record a TRANSITING dispatch order (UC-13)."""
+    """Reserve eligible vehicles and destination spaces before departure (UC-13)."""
     _refresh_reservations()
     if vehicle_ids is None:
         vehicle_ids, error = _select_vehicles(source_hub_id, quantities or {})
@@ -576,18 +575,27 @@ def create_dispatch_order(
     number = state["next_dispatch_number"]
     state["next_dispatch_number"] = number + 1
     now = _now_dt()
-    reserved_spaces = [p["space_id"] for p in free_spaces(state, target_hub_id)[: len(vehicle_ids)]]
+    order_id = f"DSP-{number:03d}"
+    from modules.sub03.service import reserve_dispatch_spaces
+
+    try:
+        reserved_spaces = reserve_dispatch_spaces(
+            state, order_id, target_hub_id, len(vehicle_ids)
+        )
+    except ValueError as exc:
+        return _result(False, str(exc))
     order = {
-        "order_id": f"DSP-{number:03d}",
+        "order_id": order_id,
         "source_hub_id": source_hub_id,
         "target_hub_id": target_hub_id,
         "vehicle_ids": vehicle_ids,
         "space_ids": reserved_spaces,
         "quantities": counts,
-        "status": DISPATCH_TRANSITING,
+        "status": DISPATCH_PREPARING,
         "created_by": created_by,
         "created_at": now.isoformat(timespec="seconds"),
-        "eta": (now + timedelta(minutes=DISPATCH_TRAVEL_MINUTES)).isoformat(timespec="seconds"),
+        "eta": None,
+        "departed_at": None,
         "completed_at": None,
     }
     state["dispatch_orders"].append(order)
@@ -595,14 +603,41 @@ def create_dispatch_order(
         state,
         created_by or "Operator",
         "CREATE_DISPATCH",
-        f"Tạo lệnh {order['order_id']}: chuyển {len(vehicle_ids)} xe từ {source_hub_id} sang {target_hub_id} (giữ ô {', '.join(reserved_spaces)})",
+        f"Tạo lệnh {order['order_id']}: chuẩn bị chuyển {len(vehicle_ids)} xe từ {source_hub_id} sang {target_hub_id} (giữ ô {', '.join(reserved_spaces)})",
         target_hub_id,
     )
     return _result(
         True,
-        f"Đã tạo lệnh {order['order_id']}: điều chuyển {len(vehicle_ids)} xe sang {target_hub_id}.",
+        f"Đã tạo lệnh {order['order_id']}: giữ xe và chỗ đỗ, chờ Operator xuất phát.",
         order=order,
     )
+
+
+@atomic
+def depart_dispatch_order(order_id: str) -> dict[str, Any]:
+    order = _find_order(order_id)
+    if order is None:
+        return _result(False, f"Không tìm thấy lệnh {order_id}.")
+    if order["status"] == DISPATCH_TRANSITING:
+        return _result(True, f"Lệnh {order_id} đã xuất phát.", order=order)
+    if order["status"] != DISPATCH_PREPARING:
+        return _result(False, f"Chỉ xuất phát được lệnh PREPARING (hiện tại: {order['status']}).")
+    error = _validate_dispatch(
+        order["source_hub_id"], order["target_hub_id"], order["vehicle_ids"],
+        exclude_order_id=order_id, check_limits=True,
+    )
+    if error:
+        return _result(False, f"Không thể xuất phát {order_id}: {error}")
+    now = _now_dt()
+    order["status"] = DISPATCH_TRANSITING
+    order["departed_at"] = now.isoformat(timespec="seconds")
+    order["eta"] = (now + timedelta(minutes=DISPATCH_TRAVEL_MINUTES)).isoformat(timespec="seconds")
+    record_audit_log(
+        get_state(), order.get("created_by") or "Operator", "DEPART_DISPATCH",
+        f"Lệnh {order_id} đã xuất phát từ {order['source_hub_id']} đến {order['target_hub_id']}",
+        order["source_hub_id"],
+    )
+    return _result(True, f"Lệnh {order_id} đã xuất phát.", order=order)
 
 
 @atomic
@@ -680,8 +715,11 @@ def cancel_dispatch_order(order_id: str) -> dict[str, Any]:
         return _result(False, f"Không tìm thấy lệnh {order_id}.")
     if order["status"] == DISPATCH_CANCELLED:
         return _result(True, f"Lệnh {order_id} đã được hủy trước đó.", order=order)
-    if order["status"] != DISPATCH_TRANSITING:
-        return _result(False, f"Chỉ hủy được lệnh đang TRANSITING (lệnh này là {order['status']}).")
+    if order["status"] != DISPATCH_PREPARING:
+        return _result(False, "Lệnh đã xuất phát; giữ nguyên chỗ Hub đích đến khi đối soát/bàn giao.")
+    from modules.sub03.service import release_dispatch_spaces
+
+    release_dispatch_spaces(get_state(), order_id)
     order["status"] = DISPATCH_CANCELLED
     order["completed_at"] = _now()
     record_audit_log(
@@ -971,13 +1009,18 @@ def create_or_update_incident(
     resource = _incident_resource(state, resource_id)
     if resource is not None:
         incident["previous_status"] = resource["status"]
-        resource["incident_blocked"] = True
-        if (
-            resource["status"] == "AVAILABLE"
-            or (info["resource_type"] == "VEHICLE" and resource["status"] == "CHARGING")
-            or (info["resource_type"] == "CHARGING_POINT" and resource["status"] == "RESERVED")
-        ):
-            resource["status"] = "UNAVAILABLE"
+        if info["resource_type"] == "VEHICLE":
+            from modules.sub02.service import set_vehicle_incident_blocked
+
+            set_vehicle_incident_blocked(state, resource_id, True)
+        elif info["resource_type"] == "CHARGING_POINT":
+            from modules.sub04.service import set_charging_point_incident_blocked
+
+            set_charging_point_incident_blocked(state, resource_id, True)
+        elif info["resource_type"] == "PARKING_SPACE":
+            from modules.sub03.service import set_parking_space_incident_blocked
+
+            set_parking_space_incident_blocked(state, resource_id, True)
     elif info["resource_type"] == "HUB":
         hub = _hub_by_id(resource_id)
         if hub is not None and severity == SEVERITY_HIGH:
@@ -1002,9 +1045,11 @@ def create_or_update_incident(
 
 @atomic
 def emergency_stop_resource_session(
-    incident_id: str, operator_name: str | None = None
+    incident_id: str,
+    operator_name: str | None = None,
+    safe_stop_confirmed: bool = False,
 ) -> dict[str, Any]:
-    """UC-14 A1: Operator confirms immediate session termination for a HIGH-severity incident."""
+    """End a vehicle trip only after the operator confirms it stopped safely."""
     state = get_state()
     incident = next((i for i in state["incidents"] if i["incident_id"] == incident_id), None)
     if incident is None or incident["status"] != INCIDENT_OPEN:
@@ -1017,36 +1062,24 @@ def emergency_stop_resource_session(
 
     now = _now()
     if info["resource_type"] == "VEHICLE":
-        veh = next((v for v in state["vehicles"] if v["vehicle_id"] == rid), None)
-        trip = next((t for t in state["trips"] if t["vehicle_id"] == rid and t["is_active"]), None)
-        if trip is not None:
-            trip["destination_hub_id"] = veh["hub_id"] if veh else trip["origin_hub_id"]
-            trip["end_time"] = now
-            trip["end_battery_level"] = veh["battery_level"] if veh else trip["start_battery_level"]
-            trip["is_active"] = False
-            spaces = free_spaces(state, trip["destination_hub_id"])
-            if spaces and veh:
-                spaces[0].update(status="IN_USE", vehicle_id=veh["vehicle_id"])
-        if veh is not None:
-            veh["incident_blocked"] = True
-            veh["status"] = "UNAVAILABLE"
+        from modules.sub02.service import emergency_stop_vehicle_trip
+
+        result = emergency_stop_vehicle_trip(
+            state, rid, now, safe_stop_confirmed=safe_stop_confirmed
+        )
+        if not result["ok"]:
+            return _result(
+                False, result["message"], requires_safe_stop_confirmation=True
+            )
         incident["history"].append({"at": now, "by": operator_name, "note": "Dừng khẩn cấp chuyến đi an toàn"})
         record_audit_log(state, operator_name or "Operator", "EMERGENCY_STOP", f"Dừng khẩn cấp phiên của xe {rid} ({incident_id})", info["hub_id"])
-        return _result(True, f"Đã dừng khẩn cấp phiên sử dụng và khóa an toàn xe {rid} (UNAVAILABLE).")
+        return _result(True, f"Đã xác nhận xe {rid} dừng an toàn; xe được cách ly (UNAVAILABLE).")
 
     if info["resource_type"] == "CHARGING_POINT":
-        pt = next((c for c in state["charging_points"] if c["charging_point_id"] == rid), None)
-        from modules.sub04.service import interrupt_charging_session
-
-        for s in state["charging_schedules"]:
-            if s["charging_point_id"] == rid and s["status"] == "IN_USE":
-                interrupt_charging_session(state, s["schedule_id"])
-        if pt is not None:
-            pt["incident_blocked"] = True
-            pt["status"] = "UNAVAILABLE"
-        incident["history"].append({"at": now, "by": operator_name, "note": "Ngắt khẩn cấp phiên sạc"})
-        record_audit_log(state, operator_name or "Operator", "EMERGENCY_STOP", f"Ngắt khẩn cấp trụ sạc {rid} ({incident_id})", info["hub_id"])
-        return _result(True, f"Đã ngắt khẩn cấp phiên sạc và cô lập trụ {rid} (UNAVAILABLE).")
+        return _result(
+            False,
+            "Trụ sạc đang có lịch được giữ nguyên. Hãy xem lịch bị ảnh hưởng và xác nhận đổi lịch tại SUB-04.",
+        )
 
     return _result(False, "Loại tài nguyên này không có phiên đang chạy để dừng khẩn cấp.")
 
@@ -1066,49 +1099,19 @@ def resolve_incident(incident_id: str, resolved_by: str | None = None) -> dict[s
     rid = incident["resource_id"]
     info = _resource_info(rid)
     resource = _incident_resource(state, rid)
+    if resource is not None and info is not None:
+        if info["resource_type"] == "VEHICLE":
+            from modules.sub02.service import set_vehicle_incident_blocked
 
-    if resource is not None:
-        resource.pop("incident_blocked", None)
-        if resource.get("vehicle_id"):
-            active_trip = any(
-                t["vehicle_id"] == rid and t["is_active"] for t in state.get("trips", [])
-            )
-            open_charge = any(
-                r["vehicle_id"] == rid and r["status"] in ("PENDING", "CONFIRMED")
-                for r in state.get("shared_charging_requests", [])
-            )
-            if active_trip:
-                resource["status"] = "IN_USE"
-            elif resource.get("battery_level", 100) < MIN_OPERATING_BATTERY or open_charge:
-                resource["status"] = "CHARGING"
-                if not open_charge:
-                    from modules.sub04.service import receive_shared_vehicle_charging_need
+            set_vehicle_incident_blocked(state, rid, False)
+        elif info["resource_type"] == "CHARGING_POINT":
+            from modules.sub04.service import set_charging_point_incident_blocked
 
-                    receive_shared_vehicle_charging_need(
-                        state, rid, resource.get("battery_level", 15)
-                    )
-            else:
-                resource["status"] = "AVAILABLE"
-        elif resource.get("charging_point_id"):
-            resource["status"] = "AVAILABLE"
-            from modules.sub04.service import _refresh_point
+            set_charging_point_incident_blocked(state, rid, False)
+        elif info["resource_type"] == "PARKING_SPACE":
+            from modules.sub03.service import set_parking_space_incident_blocked
 
-            _refresh_point(state, resource["charging_point_id"])
-        elif resource.get("space_id"):
-            active_prsv = next(
-                (
-                    r
-                    for r in state.get("parking_reservations", [])
-                    if r["space_id"] == rid and r["status"] in ("RESERVED", "IN_USE")
-                ),
-                None,
-            )
-            if active_prsv:
-                resource["status"] = active_prsv["status"]
-            elif resource.get("vehicle_id"):
-                resource["status"] = "IN_USE"
-            else:
-                resource["status"] = "AVAILABLE"
+            set_parking_space_incident_blocked(state, rid, False)
     elif info and info["resource_type"] == "HUB":
         hub = _hub_by_id(rid)
         if hub is not None:

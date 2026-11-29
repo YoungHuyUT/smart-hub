@@ -797,7 +797,7 @@ def render(state: dict, current_user: dict) -> None:
                     <div style="font-size:0.74rem;color:#64748B;">Trạm đang chọn:</div>
                     <div style="font-size:0.96rem;font-weight:800;color:#0F172A;">{escape(chosen_hub['name'])}</div>
                 </div>
-                <span class="s1-badge-ok">Giữ chỗ miễn phí 30p</span>
+                <span class="s1-badge-ok">Giữ chỗ 30p</span>
             </div>
             """,
             unsafe_allow_html=True,
@@ -879,15 +879,15 @@ def render(state: dict, current_user: dict) -> None:
         services = [
             {
                 "key": "bike",
-                "label": "`🚲` Xe đạp điện\n\nGiá thuê: ***2.000đ** / 15 phút*",
+                "label": "`🚲` Xe đạp điện",
             },
             {
                 "key": "moto",
-                "label": "`🛵` Xe máy điện\n\nGiá thuê: ***5.000đ** / 15 phút*",
+                "label": "`🛵` Xe máy điện",
             },
             {
                 "key": "charger",
-                "label": "`⚡` Trụ sạc xe cá nhân\n\nĐơn giá điện: ***1.000đ** / kWh*",
+                "label": "`⚡` Trụ sạc xe cá nhân",
             },
         ]
 

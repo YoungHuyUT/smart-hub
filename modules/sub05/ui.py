@@ -57,6 +57,7 @@ POINT_TEXT = {
     "DISCONNECTED": ("Mất kết nối", "red"),
 }
 ORDER_TEXT = {
+    "PREPARING": ("CHỜ XUẤT PHÁT", "amber"),
     "TRANSITING": ("TRANSITING", "purple"),
     "COMPLETED": ("HOÀN THÀNH", "green"),
     "CANCELLED": ("ĐÃ HỦY", "gray"),
@@ -340,8 +341,8 @@ _CSS = """
   width:100% !important;max-width:100% !important
 }
 .st-key-sub05_root .s5-idx{
-  display:inline-flex;width:26px;height:26px;border-radius:8px;
-  align-items:center;justify-content:center;background:#e5e7eb;
+  box-sizing:border-box;display:inline-flex;flex:0 0 32px;width:32px;height:32px;min-width:32px;
+  border-radius:8px;align-items:center;justify-content:center;background:#e5e7eb;
   font-size:.78rem;font-weight:700;color:#374151
 }
 .st-key-sub05_root [class*="st-key-s5_hubcard_near_"] .s5-idx{background:#e11d48;color:#fff}
@@ -719,7 +720,7 @@ def _page_overview(data: dict, user: str) -> None:
             with st.container(key=f"s5_hubcard_{state_class}_{safe_hub_id}"):
                 left_col, right_col = st.columns([0.95, 4.35], gap="small")
                 with left_col:
-                    c_idx, c_name = st.columns([0.16, 1.34], gap="small")
+                    c_idx, c_name = st.columns([0.4, 1.2], gap="small")
                     c_idx.markdown(f'<span class="s5-idx">{index}</span>', unsafe_allow_html=True)
                     c_name.button(
                         _hub_label(hub),
@@ -962,6 +963,11 @@ def _complete_order(order_id: str) -> None:
     _flash("success" if result["ok"] else "error", result["message"])
 
 
+def _depart_order(order_id: str) -> None:
+    result = service.depart_dispatch_order(order_id)
+    _flash("success" if result["ok"] else "error", result["message"])
+
+
 def _cancel_order(order_id: str) -> None:
     result = service.cancel_dispatch_order(order_id)
     _flash("success" if result["ok"] else "error", result["message"])
@@ -1116,12 +1122,12 @@ def _page_dispatch(data: dict, user: str) -> None:
                 )
                 text, tone = ORDER_TEXT.get(o["status"], (o["status"], "gray"))
                 row[4].markdown(f'<div class="s5-cell">{_pill(text, tone)}</div>', unsafe_allow_html=True)
-                if o["status"] == service.DISPATCH_TRANSITING:
+                if o["status"] == service.DISPATCH_PREPARING:
                     b1, b2 = row[5].columns(2)
                     b1.button(
-                        "Hoàn tất",
-                        key=f"sub05_done_{o['order_id']}",
-                        on_click=_complete_order,
+                        "Xuất xe",
+                        key=f"sub05_depart_{o['order_id']}",
+                        on_click=_depart_order,
                         args=(o["order_id"],),
                         **_FULL,
                     )
@@ -1129,6 +1135,14 @@ def _page_dispatch(data: dict, user: str) -> None:
                         "Hủy",
                         key=f"sub05_cancel_{o['order_id']}",
                         on_click=_cancel_order,
+                        args=(o["order_id"],),
+                        **_FULL,
+                    )
+                elif o["status"] == service.DISPATCH_TRANSITING:
+                    row[5].button(
+                        "Hoàn tất",
+                        key=f"sub05_done_{o['order_id']}",
+                        on_click=_complete_order,
                         args=(o["order_id"],),
                         **_FULL,
                     )
@@ -1153,7 +1167,9 @@ def _resolve(incident_id: str, user: str = "Operator") -> None:
 
 
 def _emergency_stop(incident_id: str, user: str = "Operator") -> None:
-    result = service.emergency_stop_resource_session(incident_id, operator_name=user)
+    result = service.emergency_stop_resource_session(
+        incident_id, operator_name=user, safe_stop_confirmed=True
+    )
     _flash("warning" if result["ok"] else "error", result["message"])
 
 
@@ -1380,10 +1396,10 @@ def _page_incidents(user: str) -> None:
                 if (
                     sev == service.SEVERITY_HIGH
                     and status == "IN_USE"
-                    and inc["resource_type"] in ("VEHICLE", "CHARGING_POINT")
+                    and inc["resource_type"] == "VEHICLE"
                 ):
                     row[4].button(
-                        "Dừng khẩn cấp phiên",
+                        "Xác nhận xe đã dừng an toàn",
                         key=f"sub05_cancel_sess_{inc['incident_id']}",
                         on_click=_emergency_stop,
                         args=(inc["incident_id"], user),

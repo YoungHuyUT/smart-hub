@@ -488,10 +488,6 @@ def render(state: dict, current_user: dict) -> None:
                     <span style="font-weight:800;color:#0F172A;">{escape(info.get('time_range', '12:00 - 18:00 (Hôm nay)'))}</span>
                 </div>
                 <div class="s3-kv-divider"></div>
-                <div class="s3-kv-row">
-                    <span style="color:#64748B;">Tổng tiền</span>
-                    <span style="font-weight:800;color:#0F172A;">2.000 VNĐ</span>
-                </div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -529,10 +525,6 @@ def render(state: dict, current_user: dict) -> None:
                     <span style="font-weight:800;color:#0F172A;">{escape(info.get('time_range', '13:30 - 15:00 (Hôm nay)'))}</span>
                 </div>
                 <div class="s3-kv-divider"></div>
-                <div class="s3-kv-row">
-                    <span style="color:#64748B;">Đơn giá điện</span>
-                    <span style="font-weight:800;color:#0F172A;">1.000 VNĐ/kWh</span>
-                </div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -664,10 +656,6 @@ def render(state: dict, current_user: dict) -> None:
                 <div>
                     <div style="font-size:0.7rem;color:#64748B;">Vị trí ô đỗ:</div>
                     <div style="font-size:0.9rem;font-weight:800;color:#0F172A;">Ô {escape(chosen_p_code)} ({sel_shift})</div>
-                </div>
-                <div style="text-align:right;">
-                    <div style="font-size:0.7rem;color:#64748B;">Tổng tiền:</div>
-                    <div style="font-size:0.9rem;font-weight:800;color:#0F172A;">2.000 VNĐ / buổi</div>
                 </div>
             </div>
             """,
@@ -829,10 +817,6 @@ def render(state: dict, current_user: dict) -> None:
                     <div style="font-size:0.7rem;color:#64748B;">Vị trí sạc đã chọn:</div>
                     <div style="font-size:0.88rem;font-weight:800;color:#0F172A;">{charger_lbl} ({sel_cg_slot})</div>
                 </div>
-                <div style="text-align:right;">
-                    <div style="font-size:0.7rem;color:#64748B;">Đơn giá điện:</div>
-                    <div style="font-size:0.88rem;font-weight:800;color:#0F172A;">1.000đ / kWh</div>
-                </div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -955,7 +939,7 @@ def render(state: dict, current_user: dict) -> None:
     )
 
     if st.button(
-        "`🅿️` Đặt chỗ đỗ xe\n\nGiá: **2.000đ**/buổi",
+        "`🅿️` Đặt chỗ đỗ xe",
         key="s3_svc_open_parking",
         **_FULL,
     ):
@@ -963,7 +947,7 @@ def render(state: dict, current_user: dict) -> None:
         st.rerun()
 
     if st.button(
-        "`⚡` Đăng ký lịch sạc\n\nĐơn giá điện: **1.000đ**/kWh",
+        "`⚡` Đăng ký lịch sạc",
         key="s3_svc_open_charging",
         **_FULL,
     ):

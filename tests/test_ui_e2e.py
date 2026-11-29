@@ -90,6 +90,12 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
             opt_btn = next(b for b in app.button if (b.key or "").endswith(f"_{idx}") and "s6_opt_" in (b.key or ""))
             opt_btn.click().run()
             self.assertFalse(app.exception, (scenario_name, [str(e.value) for e in app.exception]))
+            app.button(key="sub06_capture_snapshot").click().run()
+            self.assertFalse(app.exception, (scenario_name, [str(e.value) for e in app.exception]))
+            self.assertIn("sub06_operator_snapshot", app.session_state)
+            snapshot = app.session_state["sub06_operator_snapshot"]
+            self.assertIsNone(snapshot["selected_hub_id"])
+            self.assertEqual(snapshot["summary"]["hub_count"], len(get_state()["hubs"]))
             app.button(key="sub06_run_simulation").click().run()
             self.assertFalse(app.exception, (scenario_name, [str(e.value) for e in app.exception]))
             self.assertFalse(app.error, (scenario_name, [e.value for e in app.error]))
@@ -98,6 +104,7 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
                 future.result(timeout=10)
                 app.run()
             self.assertEqual(app.session_state["sub06_operator_result"]["ui_scenario_name"], scenario_name)
+            self.assertTrue(any(item.key == "sub06_download_csv" for item in app.download_button))
             self.assertTrue(
                 any("Kết quả mô phỏng" in m.value for m in app.markdown),
                 f"Missing result heading for {scenario_name}",
@@ -208,6 +215,8 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         app.button(key="sub05_confirm").click().run()
         self.assertFalse(app.exception)
         oid = get_state()["dispatch_orders"][0]["order_id"]
+        app.button(key=f"sub05_depart_{oid}").click().run()
+        self.assertFalse(app.exception)
         app.button(key=f"sub05_done_{oid}").click().run()
         self.assertFalse(app.exception)
         self.assertEqual(get_state()["dispatch_orders"][0]["status"], "COMPLETED")
@@ -308,6 +317,7 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         with patch.object(simulation, "_simulate_metro_surge", hold_calculation):
             try:
                 app.button(key="operator_nav_button_simulation").click().run()
+                app.button(key="sub06_capture_snapshot").click().run()
                 app.button(key="sub06_run_simulation").click().run()
                 self.assertTrue(started.wait(timeout=5))
                 app.button(key="operator_nav_button_network").click().run()

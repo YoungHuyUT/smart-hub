@@ -5,7 +5,7 @@ Hệ thống điều phối phương tiện điện cho Khu đô thị ĐHQG-HCM
 ## 1. Kiến trúc & Giao diện thống nhất theo Submission #2
 
 - **Giao diện Sinh viên (Mobile App Frame `440px` — Hình 49–54):**
-  - Luồng xác thực 3 màn hình (`Welcome` → `Tạo tài khoản mới` / `Đăng nhập`) với mật khẩu băm `SHA-256`.
+  - Luồng xác thực 3 màn hình (`Welcome` → `Tạo tài khoản mới` / `Đăng nhập`) với mật khẩu băm PBKDF2-SHA256.
   - Thanh điều hướng 4 tab ở đáy: **📍 Khám phá** (`SUB-01`), **🔖 Của tôi** (`SUB-02`), **⚡ Đỗ & Sạc** (`SUB-03`) và **👤 Hồ sơ**.
 - **Giao diện Nhân viên vận hành (Operator Desktop Console — Hình 55–65):**
   - Thanh Sidebar 7 chức năng kèm icon SVG & huy hiệu đếm sự cố đang mở: **Tổng quan mạng lưới**, **Điều chuyển xe**, **Giám sát tài nguyên sạc**, **Ưu tiên yêu cầu sạc**, **Lập lịch sạc**, **Sự cố**, **What-if Simulation**.
@@ -16,13 +16,15 @@ Hệ thống điều phối phương tiện điện cho Khu đô thị ĐHQG-HCM
 ## 2. Hướng dẫn chạy ứng dụng (Windows PowerShell)
 
 ```powershell
-Set-Location C:\BachKhoa\Study\CNPM\smart-e-mobility-hub-git
+Set-Location D:\MinhHuy\CNPM\smart-e-mobility-hub-integration-submission-review
+py -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
 ### Tài khoản mẫu (Mật khẩu chung: `123`)
-- **`student` / `123`** (`student@vnu.edu.vn`) — *Student*: Khám phá trạm, tìm xe, đặt giữ xe, quét nhận xe, báo lỗi đổi xe và trả xe (`SUB-01`, `SUB-02`).
-- **`pstudent` / `123`** (`pstudent@vnu.edu.vn`) — *Private EV Student*: Đặt chỗ đỗ xe cá nhân theo ca, Check-in/out và đăng ký lịch sạc (`SUB-03`).
+- **`student` / `123`** (`student@vnu.edu.vn`, Hồ Nguyễn Thùy Dung) — *Student*: Khám phá trạm, tìm xe, đặt giữ xe, quét nhận xe, báo lỗi đổi xe và trả xe (`SUB-01`, `SUB-02`).
+- **`pstudent` / `123`** (`pstudent@vnu.edu.vn`) — *Private EV Student demo*: Dùng luồng đỗ xe cá nhân theo ca, Check-in/out và đăng ký lịch sạc (`SUB-03`).
 - **`operator` / `123`** (`operator@vnu.edu.vn`) — *Operator*: Giám sát mạng lưới, điều chuyển xe, quản lý sự cố, ưu tiên & lập lịch sạc, chạy đủ 5 kịch bản What-if (`SUB-04`, `SUB-05`, `SUB-06`).
 
 ## 3. Thứ tự demo 6 phân hệ

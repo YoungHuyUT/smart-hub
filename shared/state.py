@@ -46,19 +46,30 @@ def available_vehicle(state: dict[str, Any], vehicle: dict[str, Any]) -> bool:
         vehicle["status"] == "AVAILABLE"
         and not vehicle.get("incident_blocked")
         and not any(
-            order["status"] == "TRANSITING" and vehicle["vehicle_id"] in order["vehicle_ids"]
+            order["status"] in ("PREPARING", "TRANSITING")
+            and vehicle["vehicle_id"] in order["vehicle_ids"]
             for order in state["dispatch_orders"]
         )
     )
 
 
 def incoming_spaces(state: dict[str, Any], exclude_order_id: str | None = None) -> set[str]:
-    return {
+    holds = state.get("dispatch_space_holds", [])
+    held_order_ids = {h["order_id"] for h in holds}
+    held = {
+        h["space_id"]
+        for h in holds
+        if h["status"] == "HELD" and h["order_id"] != exclude_order_id
+    }
+    held.update(
         sid
         for order in state["dispatch_orders"]
-        if order["status"] == "TRANSITING" and order["order_id"] != exclude_order_id
+        if order["status"] in ("PREPARING", "TRANSITING")
+        and order["order_id"] != exclude_order_id
+        and order["order_id"] not in held_order_ids
         for sid in order.get("space_ids", [])
-    }
+    )
+    return held
 
 
 def free_spaces(
@@ -290,6 +301,7 @@ def _seed_data() -> dict[str, Any]:
         "shared_charging_requests": [], # Shared EV (SUB-02 -> SUB-04)
         "charging_schedules": [],
         "dispatch_orders": [],
+        "dispatch_space_holds": [],
         "incidents": [],
         "audit_logs": [],
         "simulation_history": [],
