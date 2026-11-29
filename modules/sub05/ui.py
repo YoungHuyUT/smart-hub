@@ -1064,18 +1064,24 @@ def _page_dispatch(data: dict, user: str) -> None:
                 )
 
         total = sum(quantities.values())
+        beyond_source = total > info["max_transferable"]
+        beyond_destination = total > cap["can_receive"]
         with c_btn:
             st.markdown('<div class="s5-field-lbl"></div>', unsafe_allow_html=True)
             confirm = st.button(
                 "Xác nhận điều phối",
                 type="primary",
                 key="sub05_confirm",
-                disabled=total == 0 or src == tgt,
+                disabled=total == 0 or src == tgt or beyond_source or beyond_destination,
                 **_FULL,
             )
 
         if src == tgt:
             st.warning("Hub nguồn và Hub đích phải khác nhau.")
+        if beyond_source:
+            st.warning(f"Số lượng vượt quá {info['max_transferable']} xe khả dụng tại Hub nguồn.")
+        if beyond_destination:
+            st.warning(f"Số lượng vượt quá {cap['can_receive']} chỗ trống có thể tiếp nhận tại Hub đích.")
         if confirm:
             result = service.create_dispatch_order(
                 src, tgt, quantities=quantities, created_by=user
@@ -1122,6 +1128,8 @@ def _page_dispatch(data: dict, user: str) -> None:
                 )
                 text, tone = ORDER_TEXT.get(o["status"], (o["status"], "gray"))
                 row[4].markdown(f'<div class="s5-cell">{_pill(text, tone)}</div>', unsafe_allow_html=True)
+                if reconciliation := o.get("arrival_reconciliation"):
+                    row[4].caption(f"Chờ đối soát · {reconciliation['reason']}")
                 if o["status"] == service.DISPATCH_PREPARING:
                     b1, b2 = row[5].columns(2)
                     b1.button(

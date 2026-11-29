@@ -21,7 +21,7 @@ from shared.enums import (
     CHARGING_REQUEST_CONFIRMED,
     CHARGING_REQUEST_PENDING,
 )
-from shared.state import STATE_LOCK as _LOCK, hub_validity, point_validity
+from shared.state import STATE_LOCK as _LOCK, hub_connection_validity, hub_validity, point_validity
 
 ACTIVE = ("CONFIRMED", "IN_USE")
 PRIORITY_BATTERY_THRESHOLD = 30
@@ -151,7 +151,7 @@ def get_pending_charging_requests(state, hub_id=None):
 def prioritize_charging_requests(state, hub_id):
     ranked, incomplete = [], []
     hub = next((h for h in state.get("hubs", []) if h.get("hub_id") == hub_id), None)
-    hub_data_state = hub.get("data_validity", "VALID") if hub else "VALID"
+    hub_data_state = hub_connection_validity(hub, _now()) if hub else "DISCONNECTED"
     for req in get_pending_charging_requests(state, hub_id):
         if hub_data_state in ("STALE", "DISCONNECTED"):
             incomplete.append(
@@ -197,7 +197,7 @@ def _capacity(state, hub_id):
 
 def _validate_request_resources(state, req, require_check_in=False):
     hub = _find(state["hubs"], "hub_id", req["hub_id"])
-    if hub.get("data_validity", "VALID") != "VALID" or req.get("data_validity", "VALID") != "VALID":
+    if hub_connection_validity(hub, _now()) != "VALID" or req.get("data_validity", "VALID") != "VALID":
         raise ValueError("Dữ liệu yêu cầu hoặc Hub chưa đủ tin cậy để cấp trụ sạc.")
     if req.get("reservation_id"):
         parking = _find(state["parking_reservations"], "reservation_id", req["reservation_id"])
@@ -270,6 +270,14 @@ def _window(state, req, start, end, allow_current_minute=False):
     return start, end
 
 
+def _point_unusable(point):
+    return (
+        not point or point["status"] == CHARGING_POINT_UNAVAILABLE
+        or point.get("incident_blocked") or point.get("allocation_blocked")
+        or point_validity(point, _now()) != "VALID"
+    )
+
+
 def _check_point(state, req, point, start, end, starting_schedule=None):
     schedules = [
         s
@@ -281,7 +289,7 @@ def _check_point(state, req, point, start, end, starting_schedule=None):
     status = point["status"]
     if status != CHARGING_POINT_AVAILABLE and not (status == CHARGING_POINT_RESERVED and owned):
         raise ValueError("Trụ đang bận hoặc ngừng hoạt động.")
-    if point.get("incident_blocked") or point.get("allocation_blocked") or point_validity(point) != "VALID":
+    if _point_unusable(point):
         raise ValueError("Trụ bị khóa hoặc dữ liệu chưa hợp lệ.")
     if req.get("connector_type") and req["connector_type"] != point.get("connector_type"):
         raise ValueError("Đầu nối không tương thích.")
@@ -552,9 +560,7 @@ def get_charging_resources(state, hub_id):
                 schedules.append(dict(s, status="CANCELLED", needs_reschedule=False))
                 continue
             pt = points_by_id.get(s["charging_point_id"], {})
-            affected = s["status"] in ACTIVE and (
-                pt.get("status") == "UNAVAILABLE" or bool(pt.get("incident_blocked"))
-            )
+            affected = s["status"] in ACTIVE and _point_unusable(pt)
             vehicle_label = req.get("vehicle_id") or req.get("license_plate") or "—"
             schedules.append(
                 dict(
@@ -599,9 +605,7 @@ def replace_charging_point(state, schedule_id, confirm=False):
         schedule = _find(state["charging_schedules"], "schedule_id", schedule_id)
         points = state["charging_points"]
         old = _find(points, "charging_point_id", schedule["charging_point_id"])
-        if schedule["status"] != "CONFIRMED" or (
-            not old.get("incident_blocked") and old["status"] != "UNAVAILABLE"
-        ):
+        if schedule["status"] != "CONFIRMED" or not _point_unusable(old):
             raise ValueError("Lịch không cần đổi trụ.")
         req = _find(_requests(state), "request_id", schedule["request_id"])
         _validate_request_resources(state, req)
@@ -624,7 +628,6 @@ def replace_charging_point(state, schedule_id, confirm=False):
                 schedule.update(
                     charging_point_id=pid,
                     power_kw=power,
-                    start_time=sched_start.isoformat(),
                 )
                 point["status"] = CHARGING_POINT_RESERVED
                 schedule.pop("replacement", None)

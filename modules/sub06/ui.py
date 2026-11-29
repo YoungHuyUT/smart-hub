@@ -390,7 +390,7 @@ def _snapshot_for_hub(snapshot, hub_id):
         raise SimulationInputError("Hub được chọn không có trong snapshot mạng lưới.")
     scoped = dict(snapshot)
     scoped["selected_hub_id"] = hub_id
-    disconnected = hub.get("data_validity") == "DISCONNECTED"
+    disconnected = hub.get("data_validity", "VALID") != "VALID"
     scoped["data_complete"] = bool(records.get("hubs") and records.get("vehicles") and not disconnected)
     scoped["summary"] = dict(snapshot.get("summary", {}))
     scoped["summary"]["completeness_pct"] = (

@@ -14,7 +14,6 @@ from modules.sub02.service import (
     get_student_trips,
     pickup_vehicle,
     report_defective_vehicle_at_pickup,
-    report_defective_vehicle_at_return,
     report_trip_incident,
     return_vehicle,
 )
@@ -504,6 +503,23 @@ def render(state: dict, current_user: dict) -> None:
             st.session_state["s2_view"] = "main"
             st.rerun()
 
+        pending_return = active_trip.get("return_reconciliation")
+        if pending_return:
+            hub_name = hub_map.get(pending_return["hub_id"], pending_return["hub_id"])
+            st.warning(f"Đang đối soát lượt trả tại {hub_name}. {pending_return.get('reason', '')}")
+            if st.button("Thử đối soát lượt trả", type="primary", key="s2_retry_return", **_FULL):
+                result = return_vehicle(
+                    state, student_id, active_trip["trip_id"], pending_return["hub_id"],
+                    pending_return["battery"], fault_description=pending_return["fault_description"],
+                )
+                if result["ok"]:
+                    st.session_state["s2_flash"] = ("success", result["message"])
+                    st.session_state["s2_view"] = "main"
+                    st.rerun()
+                else:
+                    st.error(result["message"])
+            return
+
         _, total_mins, dist_km = _elapsed_stats(active_trip["start_time"])
         v_obj = veh_map.get(active_trip["vehicle_id"], {})
         v_type_vn = "Xe đạp điện" if v_obj.get("vehicle_type") == "ELECTRIC_BICYCLE" else "Xe máy điện"
@@ -589,6 +605,8 @@ def render(state: dict, current_user: dict) -> None:
                 st.session_state["s2_flash"] = ("success", res["message"])
                 st.session_state["s2_view"] = "main"
                 st.rerun()
+            elif res["status"] == "RETURN_RECONCILIATION_REQUIRED":
+                st.rerun()
             else:
                 st.error(res["message"])
         return
@@ -668,31 +686,13 @@ def render(state: dict, current_user: dict) -> None:
 
         if st.button("Gửi báo cáo →", type="primary", key="s2_mi_submit", **_FULL):
             desc = f"{sel_mid}" + (f" ({loc_note.strip()})" if loc_note.strip() else "")
-            ret_res = return_vehicle(
-                state,
-                student_id=student_id,
-                trip_id=active_trip["trip_id"],
-                destination_hub_id=active_trip["origin_hub_id"],
-                final_battery=max(0, int(active_trip["start_battery_level"]) - 5),
-            )
-            if ret_res["ok"]:
-                rep_res = report_defective_vehicle_at_return(
-                    state,
-                    student_id=student_id,
-                    trip_id=active_trip["trip_id"],
-                    issue_desc=desc,
-                )
-                st.session_state["s2_flash"] = ("warning", rep_res["message"])
+            result = report_trip_incident(state, student_id, active_trip["trip_id"], desc, severity="HIGH")
+            if result["ok"]:
+                st.session_state["s2_flash"] = ("warning", result["message"])
                 st.session_state["s2_view"] = "main"
                 st.rerun()
             else:
-                trip_rep = report_trip_incident(state, student_id, active_trip["trip_id"], desc, severity="HIGH")
-                if trip_rep["ok"]:
-                    st.session_state["s2_flash"] = ("warning", trip_rep["message"])
-                    st.session_state["s2_view"] = "main"
-                    st.rerun()
-                else:
-                    st.error(ret_res["message"])
+                st.error(result["message"])
         return
 
     # =========================================================================

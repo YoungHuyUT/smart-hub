@@ -11,11 +11,17 @@ from __future__ import annotations
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime
-from math import ceil
+from math import ceil, isfinite
 from threading import RLock
 from typing import Any
 
-from shared.state import atomic, get_sandbox_store, point_validity
+from shared.state import atomic, get_sandbox_store, hub_connection_validity, incoming_spaces, point_validity
+
+_SNAPSHOT_TABLES = (
+    "hubs", "vehicles", "reservations", "trips", "parking_spaces", "parking_reservations",
+    "charging_points", "charging_requests", "shared_charging_requests", "charging_schedules",
+    "incidents", "dispatch_orders", "dispatch_space_holds", "temporary_holds",
+)
 
 _SANDBOX_LOCK = RLock()
 _WORKERS = ThreadPoolExecutor(max_workers=2, thread_name_prefix="what-if")
@@ -77,60 +83,50 @@ def get_network_snapshot(
 
     copied: dict[str, Any] = {}
     sections_present: dict[str, bool] = {}
-    for key in (
-        "hubs",
-        "vehicles",
-        "reservations",
-        "trips",
-        "parking_spaces",
-        "parking_reservations",
-        "charging_points",
-        "charging_requests",
-        "shared_charging_requests",
-        "charging_schedules",
-        "incidents",
-        "dispatch_orders",
-        "temporary_holds",
-    ):
+    for key in _SNAPSHOT_TABLES:
         value = operational_state.get(key, [])
         sections_present[key] = key in operational_state and isinstance(value, list)
         if not isinstance(value, list):
             raise SimulationInputError(f"Dữ liệu {key} chưa đúng định dạng danh sách.")
+        if not all(isinstance(row, dict) for row in value):
+            raise SimulationInputError(f"Dữ liệu {key} chứa bản ghi sai cấu trúc.")
         copied[key] = deepcopy(value)
 
-    in_transit = {
-        vid
-        for order in copied["dispatch_orders"]
-        if order.get("status") == "TRANSITING"
-        for vid in order.get("vehicle_ids", [])
-    }
-    for v in copied["vehicles"]:
-        if v.get("incident_blocked") and v.get("status") == "AVAILABLE":
-            v["status"] = "UNAVAILABLE"
-        elif v.get("vehicle_id") in in_transit:
-            v["status"] = "TRANSITING"
-
     captured = captured_at or datetime.now().astimezone()
-    held_spaces = set()
-    for h in copied["temporary_holds"]:
-        try:
-            exp = datetime.fromisoformat(str(h["expires_at"]))
-            cmp_cap = captured if exp.tzinfo else captured.replace(tzinfo=None)
-            if exp > cmp_cap:
-                held_spaces.add(h["space_id"])
-        except (KeyError, TypeError, ValueError):
+    held_vehicles = {}
+    for order in copied["dispatch_orders"]:
+        status = order.get("status")
+        if status not in ("PREPARING", "TRANSITING"):
             continue
-    held_spaces.update(
-        sid
-        for order in copied["dispatch_orders"]
-        if order.get("status") == "TRANSITING"
-        for sid in order.get("space_ids", [])
-    )
-    for p in copied["parking_spaces"]:
-        if p.get("incident_blocked"):
-            p["status"] = "UNAVAILABLE"
-        elif p.get("space_id") in held_spaces and p.get("status") == "AVAILABLE":
-            p["status"] = "RESERVED"
+        vehicle_ids = order.get("vehicle_ids")
+        if not isinstance(vehicle_ids, list) or any(not isinstance(vid, str) for vid in vehicle_ids):
+            raise SimulationInputError("Mã xe của lệnh điều chuyển không hợp lệ.")
+        for vehicle_id in vehicle_ids:
+            held_vehicles[vehicle_id] = status
+
+    for vehicle in copied["vehicles"]:
+        if vehicle.get("incident_blocked") and vehicle.get("status") == "AVAILABLE":
+            vehicle["status"] = "UNAVAILABLE"
+        elif vehicle.get("vehicle_id") in held_vehicles:
+            vehicle["status"] = held_vehicles[vehicle["vehicle_id"]]
+
+    try:
+        held_spaces = incoming_spaces(copied)
+        for hold in copied["temporary_holds"]:
+            expires = datetime.fromisoformat(str(hold["expires_at"]))
+            if expires.timestamp() > captured.timestamp():
+                held_spaces.add(hold["space_id"])
+    except (KeyError, TypeError, ValueError):
+        raise SimulationInputError("Dữ liệu giữ ô đỗ thiếu thông tin hoặc sai định dạng.") from None
+
+    for space in copied["parking_spaces"]:
+        if space.get("incident_blocked"):
+            space["status"] = "UNAVAILABLE"
+        elif space.get("space_id") in held_spaces and space.get("status") == "AVAILABLE":
+            space["status"] = "RESERVED"
+
+    for hub in copied["hubs"]:
+        hub["data_validity"] = hub_connection_validity(hub, captured)
 
     for point in copied["charging_points"]:
         val = point_validity(point, captured)
@@ -149,24 +145,21 @@ def get_network_snapshot(
     if hub_id is not None and hub_id not in hubs_by_id:
         raise SimulationInputError("Hub được chọn không còn trong dữ liệu snapshot.")
 
-    # Check data completeness / Hub disconnection (UC-16 A1 / TC-SUB06-003)
     selected_hub_obj = hubs_by_id.get(str(hub_id)) if hub_id else None
-    hub_disconnected = bool(
-        selected_hub_obj and selected_hub_obj.get("data_validity") == "DISCONNECTED"
-    )
-    completeness_pct = 0 if hub_disconnected else (100 if (copied["hubs"] and copied["vehicles"]) else 0)
+    hub_invalid = bool(selected_hub_obj and selected_hub_obj["data_validity"] != "VALID")
+    data_complete = bool(copied["hubs"] and copied["vehicles"] and not hub_invalid)
 
     summary = {
         "hub_count": len(hubs_by_id),
         "vehicle_count": len(copied["vehicles"]),
         "parking_space_count": len(copied["parking_spaces"]),
         "charging_point_count": len(copied["charging_points"]),
-        "completeness_pct": completeness_pct,
+        "completeness_pct": 100 if data_complete else 0,
     }
     return {
-        "captured_at": (captured_at or datetime.now()).isoformat(timespec="seconds"),
+        "captured_at": captured.isoformat(timespec="seconds"),
         "selected_hub_id": hub_id,
-        "data_complete": bool(copied["hubs"] and copied["vehicles"] and not hub_disconnected),
+        "data_complete": data_complete,
         "sections_present": sections_present,
         "summary": summary,
         "records": copied,
@@ -187,11 +180,22 @@ def validate_scenario_parameters(
         return ["Tham số đầu vào không hợp lệ."]
 
     if snapshot is not None:
+        if not isinstance(snapshot, dict) or not isinstance(snapshot.get("captured_at"), str):
+            return ["Snapshot thiếu thông tin hoặc thời điểm chụp — UC-16 A1."]
         if not snapshot.get("data_complete"):
             errors.append(
                 "Snapshot thiếu dữ liệu bắt buộc hoặc Hub đang mất kết nối cảm biến (DISCONNECTED) — UC-16 A1."
             )
-        records = snapshot.get("records", {})
+        records = snapshot.get("records")
+        sections = snapshot.get("sections_present")
+        if not isinstance(records, dict) or not isinstance(sections, dict):
+            return ["Snapshot thiếu cấu trúc dữ liệu cần thiết — UC-16 A1."]
+        for table in _SNAPSHOT_TABLES:
+            rows = records.get(table)
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                errors.append(f"Snapshot thiếu hoặc sai cấu trúc dữ liệu {table} — UC-16 A1.")
+        if errors:
+            return errors
         selected_hub = snapshot.get("selected_hub_id")
         selected_record = None
         if not selected_hub:
@@ -258,6 +262,8 @@ def validate_scenario_parameters(
         if selected_vehicles and any(
             isinstance(vehicle.get("battery_level"), bool)
             or not isinstance(vehicle.get("battery_level"), (int, float))
+            or not isfinite(vehicle["battery_level"])
+            or not 0 <= vehicle["battery_level"] <= 100
             for vehicle in selected_vehicles
         ):
             errors.append("Snapshot thiếu mức pin hợp lệ của một hoặc nhiều xe tại Hub.")

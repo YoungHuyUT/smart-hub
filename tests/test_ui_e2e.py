@@ -300,6 +300,73 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         self.assertEqual(len(queued), 1)
         self.assertEqual(queued[0]["vehicle_id"], vehicle["vehicle_id"])
 
+    def test_invalid_charging_submission_does_not_book_parking(self):
+        from streamlit.testing.v1 import AppTest
+
+        app = AppTest.from_file(APP_PATH, default_timeout=30).run()
+        self._login(app, "pstudent")
+        app.button(key="mob_nav_parking").click().run()
+        app.button(key="s3_svc_open_charging").click().run()
+        app.number_input(key="s3_cg_cur_bat").set_value(95).run()
+        app.button(key="s3_cg_confirm").click().run()
+        self.assertFalse(app.exception)
+        self.assertTrue(any("Mức pin mục tiêu" in error.value for error in app.error))
+        self.assertFalse(get_state()["parking_reservations"])
+        self.assertFalse(get_state()["charging_requests"])
+        self.assertFalse(get_state()["temporary_holds"])
+
+    def test_student_can_retry_acknowledged_return_from_ui(self):
+        from streamlit.testing.v1 import AppTest
+
+        app = AppTest.from_file(APP_PATH, default_timeout=30).run()
+        self._login(app, "student")
+        for key in ("s1_hub_ok_HUB-01", "s1_det_book_veh", "s1_succ_goto_pickup",
+                    "s2_pu_confirm", "s2_goto_return"):
+            app.button(key=key).click().run()
+            self.assertFalse(app.exception)
+        app.slider(key="s2_ret_battery").set_value(12).run()
+        with patch.object(charging, "receive_shared_vehicle_charging_need", side_effect=RuntimeError("test")):
+            with self.assertLogs(trips.__name__, level="ERROR"):
+                app.button(key="s2_ret_confirm").click().run()
+        self.assertFalse(app.exception)
+        trip = get_state()["trips"][0]
+        self.assertTrue(trip["is_active"])
+        bay_id = trip["return_reconciliation"]["space_id"]
+        self.assertTrue(any("Đang đối soát" in message.value for message in app.warning))
+        app.button(key="s2_retry_return").click().run()
+        self.assertFalse(app.exception)
+        self.assertFalse(trip["is_active"])
+        self.assertEqual(trip["returned_space_id"], bay_id)
+        self.assertEqual(len(get_state()["shared_charging_requests"]), 1)
+
+    def test_trip_incident_report_leaves_trip_running_until_safe_stop(self):
+        from streamlit.testing.v1 import AppTest
+
+        app = AppTest.from_file(APP_PATH, default_timeout=30).run()
+        self._login(app, "student")
+        for key in ("s1_hub_ok_HUB-01", "s1_det_book_veh", "s1_succ_goto_pickup",
+                    "s2_pu_confirm", "s2_goto_mid_inc", "s2_mi_submit"):
+            app.button(key=key).click().run()
+            self.assertFalse(app.exception, (key, [e.value for e in app.exception]))
+        state = get_state()
+        trip = state["trips"][0]
+        self.assertTrue(trip["is_active"])
+        self.assertIsNone(trip["destination_hub_id"])
+        self.assertEqual(state["incidents"][-1]["resource_id"], trip["vehicle_id"])
+        self.assertFalse(any(p.get("vehicle_id") == trip["vehicle_id"] for p in state["parking_spaces"]))
+
+    def test_operator_cannot_confirm_dispatch_above_target_capacity(self):
+        from streamlit.testing.v1 import AppTest
+
+        app = AppTest.from_file(APP_PATH, default_timeout=30).run()
+        self._login(app, "operator")
+        app.button(key="operator_nav_button_dispatch").click().run()
+        app.selectbox(key="sub05_tgt").set_value("HUB-05").run()
+        app.number_input(key="sub05_qty_HUB-01_ELECTRIC_BICYCLE").set_value(1).run()
+        self.assertTrue(app.button(key="sub05_confirm").disabled)
+        self.assertTrue(any("Hub đích" in warning.value for warning in app.warning))
+        self.assertFalse(get_state()["dispatch_orders"])
+
     def test_operator_can_switch_to_dashboard_and_cancel_running_simulation(self):
         from streamlit.testing.v1 import AppTest
 

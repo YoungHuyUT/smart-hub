@@ -611,11 +611,14 @@ def _resources(state, hub_id):
                             f'<div class="s4-cell s4-strong">{f"{bat:g}%" if bat is not None else ""}</div>',
                             unsafe_allow_html=True,
                         )
+                        if needs_resched:
+                            status_label = "PHIÊN BỊ ẢNH HƯỞNG" if status == "IN_USE" else "CẦN ĐỔI TRỤ"
+                            tone = "red"
                         r[4].markdown(
-                            f'<div class="s4-cell">{_pill("CẦN ĐỔI TRỤ" if needs_resched else status_label, "red" if needs_resched else tone)}</div>',
+                            f'<div class="s4-cell">{_pill(status_label, tone)}</div>',
                             unsafe_allow_html=True,
                         )
-                        if needs_resched:
+                        if needs_resched and status == "CONFIRMED":
                             r[5].button(
                                 "Đổi trụ →",
                                 key=f"sub04_act_resched_{sid}",
@@ -861,7 +864,11 @@ def _scheduling(state, hub_id):
     )
 
     # FR-04-14: Confirmed schedules whose assigned point became UNAVAILABLE
-    affected_schedules = [s for s in schedules if s.get("needs_reschedule")]
+    affected_schedules = [
+        s for s in schedules if s.get("needs_reschedule") and s["status"] == "CONFIRMED"
+    ]
+    if any(s.get("needs_reschedule") and s["status"] == "IN_USE" for s in schedules):
+        st.warning("Có phiên đang sạc bị ảnh hưởng. Xem và ngắt an toàn tại Giám sát tài nguyên sạc.")
     if affected_schedules:
         with st.container(border=True, key="s4_panel_reschedule"):
             st.markdown(
@@ -877,7 +884,7 @@ def _scheduling(state, hub_id):
                     rep_note = f" → Đề xuất đổi sang **{_point_label(rep_id)}**" if rep_id else " (Lịch cũ vẫn đang được bảo toàn)"
                     c_info.markdown(
                         f"**{escape(sid)}** · {escape(str(sc.get('vehicle_label', '-')))} · "
-                        f"Đang gắn {escape(cur_pt)} (`UNAVAILABLE`){rep_note}"
+                        f"Đang gắn {escape(cur_pt)} (trụ bị khóa hoặc dữ liệu không hợp lệ){rep_note}"
                     )
                     if c_find.button("Tìm trụ thay thế", key=f"sub04_act_findrep_{sid}", **_FULL):
                         _run_action(service.replace_charging_point, state, sid, False)

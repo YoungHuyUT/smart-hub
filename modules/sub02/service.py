@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import logging
 from typing import Any
 
 from modules.sub01 import service as sub01_service
@@ -13,6 +14,7 @@ from shared.enums import (
     VEHICLE_AVAILABLE,
     VEHICLE_CHARGING,
     VEHICLE_IN_USE,
+    VEHICLE_TRANSITING,
     VEHICLE_UNAVAILABLE,
 )
 from shared.state import (
@@ -256,7 +258,11 @@ def report_defective_vehicle_at_pickup(
     if vehicle["status"] == VEHICLE_IN_USE:
         return {"ok": False, "message": f"Xe {vehicle_id} đang trong chuyến đi khác, không thể báo lỗi tại bãi."}
 
-    inc_msg = _notify_sub05_incident(vehicle_id, f"[Tại bãi Pickup] {issue_desc}", reported_by=student_id)
+    try:
+        inc_msg = _notify_sub05_incident(vehicle_id, f"[Tại bãi Pickup] {issue_desc}", reported_by=student_id)
+    except Exception:
+        logging.getLogger(__name__).exception("Could not record pickup incident for %s", vehicle_id)
+        return {"ok": False, "message": "Chưa ghi nhận được sự cố. Phiếu đặt xe vẫn còn hiệu lực."}
     vehicle["incident_blocked"] = True
     vehicle["status"] = VEHICLE_UNAVAILABLE
 
@@ -280,6 +286,29 @@ def report_defective_vehicle_at_pickup(
 # UC-05: Return Shared Vehicle
 # ---------------------------------------------------------------------------
 
+def _return_destination_full(state, hub):
+    suggested = []
+    for alternative in state["hubs"]:
+        if alternative["hub_id"] == hub["hub_id"]:
+            continue
+        count = len(free_spaces(state, alternative["hub_id"]))
+        if count:
+            suggested.append({"hub_id": alternative["hub_id"], "name": alternative["name"], "free_spaces": count})
+    hint = ", ".join(f"{row['name']} ({row['free_spaces']} chỗ)" for row in suggested)
+    message = f"{hub['name']} đã hết chỗ đỗ trống."
+    message += f" Gợi ý: {hint}." if hint else " Các Hub còn lại cũng đã hết chỗ."
+    return {"ok": False, "status": "DESTINATION_HUB_FULL", "suggested_hubs": suggested, "message": message}
+
+
+def _return_needs_reconciliation(pending, message):
+    pending["reason"] = message
+    return {
+        "ok": False,
+        "status": "RETURN_RECONCILIATION_REQUIRED",
+        "message": f"Đã nhận xác nhận khóa xe tại {pending['hub_id']}. {message} Hãy thử đối soát trên cùng chuyến.",
+    }
+
+
 @atomic
 def return_vehicle(
     state: dict[str, Any],
@@ -291,116 +320,111 @@ def return_vehicle(
     fault_description: str | None = None,
     device_lock_confirmed: bool = True,
 ) -> dict[str, Any]:
-    """Close active trip, update vehicle hub/battery/status, trigger SUB-04 if low battery."""
-    current_time = now or _now()
+    """Finish an acknowledged return, or keep its destination and bay for reconciliation."""
     trip = _find_trip(state, trip_id)
     if trip is None:
         return {"ok": False, "status": "ACTIVE_TRIP_NOT_FOUND", "message": "Không tìm thấy chuyến đi."}
     if trip["student_id"] != student_id:
         return {"ok": False, "status": "NOT_TRIP_OWNER", "message": "Chuyến đi không thuộc tài khoản hiện tại."}
-    if not trip["is_active"]:
-        return {"ok": False, "status": "ACTIVE_TRIP_NOT_FOUND", "message": "Chuyến đi này đã kết thúc trước đó."}
 
-    dest_hub = _find_hub(state, destination_hub_id)
-    if dest_hub is None:
-        return {"ok": False, "status": "HUB_NOT_FOUND", "message": "Không tìm thấy Hub đích."}
-
-    spaces = free_spaces(state, destination_hub_id)
-    if not spaces:
-        suggested = [
-            {"hub_id": h["hub_id"], "name": h["name"], "free_spaces": len(free_spaces(state, h["hub_id"]))}
-            for h in state["hubs"]
-            if h["hub_id"] != destination_hub_id and len(free_spaces(state, h["hub_id"])) > 0
-        ]
-        hint = (
-            " Gợi ý trạm còn chỗ: " + ", ".join(f"{s['name']} ({s['free_spaces']} chỗ)" for s in suggested) + "."
-            if suggested
-            else " Hiện tất cả các trạm lân cận đều đã đầy."
-        )
-        return {
-            "ok": False,
-            "status": "DESTINATION_HUB_FULL",
-            "suggested_hubs": suggested,
-            "message": f"{dest_hub['name']} đã hết chỗ đỗ trống.{hint}",
-        }
-
-    if not (0 <= final_battery <= 100):
-        return {"ok": False, "status": "INVALID_BATTERY", "message": "Mức pin phải nằm trong khoảng 0–100%."}
-    if not device_lock_confirmed:
-        return {
-            "ok": False,
-            "status": "LOCK_FAILED",
-            "message": "Khóa xe chưa xác nhận đóng. Chuyến đi vẫn hoạt động và sức chứa Hub không thay đổi.",
-        }
-
+    fault_text = (fault_description or "").strip()
     vehicle = _find_vehicle(state, trip["vehicle_id"])
     if vehicle is None:
         return {"ok": False, "status": "VEHICLE_NOT_FOUND", "message": "Không tìm thấy phương tiện của chuyến đi."}
 
-    now_iso = current_time.isoformat(timespec="seconds")
-    fault_text = (fault_description or "").strip()
-    if fault_text:
-        original_hub_id = vehicle["hub_id"]
-        vehicle["hub_id"] = destination_hub_id
-        try:
-            _notify_sub05_incident(
-                vehicle["vehicle_id"], f"[Khi trả xe] {fault_text}", reported_by=student_id
+    if not trip["is_active"]:
+        previous = trip.get("return_result")
+        if previous and (
+            trip["destination_hub_id"] == destination_hub_id
+            and trip["end_battery_level"] == final_battery
+            and previous["fault_description"] == fault_text
+        ):
+            request = next(
+                (r for r in state.get("shared_charging_requests", [])
+                 if r["request_id"] == previous.get("charging_request_id")),
+                None,
             )
-        except Exception as exc:
-            vehicle["hub_id"] = original_hub_id
-            return {"ok": False, "status": "INCIDENT_REPORT_FAILED", "message": str(exc)}
+            return {"ok": True, "status": previous["status"], "message": previous["message"],
+                    "trip": trip, "vehicle": vehicle, "charging_request": request}
+        return {"ok": False, "status": "ACTIVE_TRIP_NOT_FOUND", "message": "Chuyến đi này đã kết thúc trước đó."}
+
+    pending = trip.get("return_reconciliation")
+    if pending is not None and (pending["hub_id"], pending["battery"], pending["fault_description"]) != (
+        destination_hub_id, final_battery, fault_text
+    ):
+        return _return_needs_reconciliation(pending, "Thông tin gửi lại khác thông tin bàn giao ban đầu.")
+
+    dest_hub = _find_hub(state, destination_hub_id)
+    if dest_hub is None:
+        if pending is not None:
+            return _return_needs_reconciliation(pending, "Chưa tìm thấy dữ liệu Hub đích.")
+        return {"ok": False, "status": "HUB_NOT_FOUND", "message": "Không tìm thấy Hub đích."}
+
+    if pending is None:
+        if (isinstance(final_battery, bool) or not isinstance(final_battery, (int, float))
+                or not 0 <= final_battery <= 100):
+            return {"ok": False, "status": "INVALID_BATTERY", "message": "Mức pin phải nằm trong khoảng 0–100%."}
+        if not free_spaces(state, destination_hub_id):
+            return _return_destination_full(state, dest_hub)
+        if not device_lock_confirmed:
+            return {
+                "ok": False, "status": "LOCK_FAILED",
+                "message": "Khóa xe chưa xác nhận đóng. Chuyến đi vẫn hoạt động và sức chứa Hub không thay đổi.",
+            }
+        pending = {
+            "hub_id": destination_hub_id, "battery": final_battery, "fault_description": fault_text,
+            "locked_at": (now or _now()).isoformat(timespec="seconds"),
+        }
+        trip["return_reconciliation"] = pending
 
     from modules.sub03.service import park_vehicle
 
-    parked_space = park_vehicle(state, destination_hub_id, vehicle["vehicle_id"])
-    if parked_space is None:
-        return {
-            "ok": False,
-            "status": "DESTINATION_HUB_FULL",
-            "suggested_hubs": suggested,
-            "message": f"{dest_hub['name']} đã hết chỗ đỗ trống.",
-        }
-    vehicle["hub_id"] = destination_hub_id
-    vehicle["battery_level"] = int(final_battery)
-    if fault_text:
-        vehicle["incident_blocked"] = True
+    try:
+        if not pending.get("space_id"):
+            parked_space = park_vehicle(state, destination_hub_id, vehicle["vehicle_id"])
+            if parked_space is None:
+                return _return_needs_reconciliation(pending, "Chưa ghi nhận được ô đỗ tại Hub đích.")
+            pending["space_id"] = parked_space["space_id"]
+        vehicle["hub_id"] = destination_hub_id
+        vehicle["battery_level"] = final_battery
 
-    charging_request = None
-    if final_battery < MIN_OPERATING_BATTERY_LEVEL:
-        charging_request = _create_low_battery_charging_request(state, vehicle, now_iso)
-        if vehicle.get("incident_blocked"):
-            vehicle["status"] = VEHICLE_UNAVAILABLE
-            result_status = "RETURNED_FAULTY_AND_LOW_BATTERY"
-            extra_msg = (
-                f" Xe {vehicle['vehicle_id']} đã chuyển sang UNAVAILABLE do có sự cố, đồng thời ghi nhận "
-                f"nhu cầu sạc {charging_request['request_id']} (pin {final_battery}%) tại SUB-04."
-            )
-        else:
-            vehicle["status"] = VEHICLE_CHARGING
-            result_status = "BATTERY_CRITICAL_ROUTED_TO_CHARGING"
-            extra_msg = (
-                f" Pin còn {final_battery}% (< {MIN_OPERATING_BATTERY_LEVEL}%), "
-                f"xe đã chuyển sang CHARGING và gửi yêu cầu sạc {charging_request['request_id']} sang SUB-04."
-            )
+        if fault_text and not pending.get("incident_recorded"):
+            _notify_sub05_incident(vehicle["vehicle_id"], f"[Khi trả xe] {fault_text}", reported_by=student_id)
+            vehicle["incident_blocked"] = True
+            pending["incident_recorded"] = True
+
+        charging_request = None
+        if final_battery < MIN_OPERATING_BATTERY_LEVEL:
+            charging_request = _create_low_battery_charging_request(state, vehicle, pending["locked_at"])
+    except Exception:
+        logging.getLogger(__name__).exception("Return handoff failed for %s", trip_id)
+        return _return_needs_reconciliation(pending, "Chưa hoàn tất ghi nhận bàn giao.")
+
+    if vehicle.get("incident_blocked"):
+        vehicle["status"] = VEHICLE_UNAVAILABLE
+        result_status = "RETURNED_FAULTY_AND_LOW_BATTERY" if charging_request else "RETURNED_FAULTY"
+    elif charging_request:
+        vehicle["status"] = VEHICLE_CHARGING
+        result_status = "BATTERY_CRITICAL_ROUTED_TO_CHARGING"
     else:
-        vehicle["status"] = VEHICLE_UNAVAILABLE if vehicle.get("incident_blocked") else VEHICLE_AVAILABLE
-        result_status = "RETURNED_FAULTY" if vehicle.get("incident_blocked") else "SUCCESS"
-        extra_msg = f" Xe {vehicle['vehicle_id']} đỗ tại ô {parked_space['space_id']} ({dest_hub['name']}) · {vehicle['status']}."
+        vehicle["status"] = VEHICLE_AVAILABLE
+        result_status = "SUCCESS"
 
-    trip["destination_hub_id"] = destination_hub_id
-    trip["returned_space_id"] = parked_space["space_id"]
-    trip["end_time"] = now_iso
-    trip["end_battery_level"] = int(final_battery)
-    trip["is_active"] = False
-
-    return {
-        "ok": True,
-        "status": result_status,
-        "message": f"Trả xe thành công! Đã đóng chuyến đi {trip_id}.{extra_msg}",
-        "trip": trip,
-        "vehicle": vehicle,
-        "charging_request": charging_request,
-    }
+    message = (
+        f"Trả xe thành công! Đã đóng chuyến đi {trip_id}. "
+        f"Xe {vehicle['vehicle_id']} đỗ tại ô {pending['space_id']} ({dest_hub['name']}) · {vehicle['status']}."
+    )
+    if charging_request:
+        message += f" Đã ghi nhận nhu cầu sạc {charging_request['request_id']} (pin {final_battery:g}%)."
+    trip.update(
+        destination_hub_id=destination_hub_id, returned_space_id=pending["space_id"],
+        end_time=pending["locked_at"], end_battery_level=final_battery, is_active=False,
+        return_result={"status": result_status, "message": message, "fault_description": fault_text,
+                       "charging_request_id": charging_request["request_id"] if charging_request else None},
+    )
+    trip.pop("return_reconciliation")
+    return {"ok": True, "status": result_status, "message": message,
+            "trip": trip, "vehicle": vehicle, "charging_request": charging_request}
 
 
 @atomic
@@ -421,13 +445,20 @@ def report_defective_vehicle_at_return(
     if trip["student_id"] != student_id:
         return {"ok": False, "message": "Chuyến đi không thuộc tài khoản hiện tại."}
 
+    if trip["is_active"]:
+        return {"ok": False, "message": "Chuyến đi chưa kết thúc. Hãy dùng luồng báo sự cố giữa đường."}
+
     vehicle = _find_vehicle(state, trip["vehicle_id"])
     if vehicle is None:
         return {"ok": False, "message": "Không tìm thấy phương tiện."}
 
-    inc_msg = _notify_sub05_incident(
-        vehicle["vehicle_id"], f"[Sau trả xe] {issue_desc}", reported_by=student_id
-    )
+    try:
+        inc_msg = _notify_sub05_incident(
+            vehicle["vehicle_id"], f"[Sau trả xe] {issue_desc}", reported_by=student_id
+        )
+    except Exception:
+        logging.getLogger(__name__).exception("Could not record post-return incident for %s", trip_id)
+        return {"ok": False, "message": "Chưa ghi nhận được sự cố. Hãy thử gửi lại."}
     vehicle["incident_blocked"] = True
     if vehicle["status"] != VEHICLE_IN_USE:
         vehicle["status"] = VEHICLE_UNAVAILABLE
@@ -443,16 +474,24 @@ def report_defective_vehicle_at_return(
 
 @atomic
 def relocate_vehicle(
-    vehicle_id: str, target_hub_id: str, order_id=None, space_id=None
+    vehicle_id: str, target_hub_id: str, order_id=None, space_id=None, *, state=None
 ) -> dict[str, Any]:
-    """Move an AVAILABLE vehicle to another Hub (called by SUB-05 dispatch)."""
-    state = get_state()
+    """Move a vehicle on the supplied state, which SUB-05 stages before committing."""
+    state = get_state() if state is None else state
     vehicle = _find_vehicle(state, vehicle_id)
     if vehicle is None:
         return {"ok": False, "message": f"Không tìm thấy xe {vehicle_id}."}
     if _find_hub(state, target_hub_id) is None:
         return {"ok": False, "message": f"Không tìm thấy Hub đích {target_hub_id}."}
-    if vehicle["status"] != VEHICLE_AVAILABLE or vehicle.get("incident_blocked"):
+    own_dispatch = order_id and any(
+        order["order_id"] == order_id and order["status"] == "TRANSITING"
+        and order["target_hub_id"] == target_hub_id and vehicle_id in order["vehicle_ids"]
+        for order in state["dispatch_orders"]
+    )
+    allowed_status = vehicle["status"] == VEHICLE_AVAILABLE or (
+        own_dispatch and vehicle["status"] == VEHICLE_TRANSITING
+    )
+    if not allowed_status or vehicle.get("incident_blocked"):
         return {
             "ok": False,
             "message": f"Xe {vehicle_id} đang ở trạng thái {vehicle['status']}, không thể điều chuyển.",
@@ -474,9 +513,19 @@ def relocate_vehicle(
         return {"ok": False, "message": str(exc)}
     if target_space is None:
         return {"ok": False, "message": "Hub đích hết chỗ."}
-    release_vehicle_space(state, vehicle_id)
+    release_vehicle_space(state, vehicle_id, exclude_space_id=target_space["space_id"])
     vehicle["hub_id"] = target_hub_id
+    vehicle["status"] = VEHICLE_AVAILABLE
     return {"ok": True, "message": f"Đã chuyển xe {vehicle_id} sang {target_hub_id}."}
+
+
+@atomic
+def mark_vehicle_dispatched(state, vehicle_id):
+    from modules.sub03.service import release_vehicle_space
+
+    vehicle = _find_vehicle(state, vehicle_id)
+    release_vehicle_space(state, vehicle_id)
+    vehicle["status"] = VEHICLE_TRANSITING
 
 
 @atomic
@@ -520,6 +569,11 @@ def set_vehicle_incident_blocked(state: dict[str, Any], vehicle_id: str, blocked
     )
     if active_trip:
         vehicle["status"] = VEHICLE_IN_USE
+    elif any(
+        order["status"] == "TRANSITING" and vehicle_id in order["vehicle_ids"]
+        for order in state["dispatch_orders"]
+    ):
+        vehicle["status"] = VEHICLE_TRANSITING
     elif vehicle.get("battery_level", 100) < MIN_OPERATING_BATTERY_LEVEL or open_charge:
         vehicle["status"] = VEHICLE_CHARGING
         if not open_charge:
@@ -538,6 +592,8 @@ def emergency_stop_vehicle_trip(
         (t for t in state["trips"] if t["vehicle_id"] == vehicle_id and t["is_active"]),
         None,
     )
+    if trip is not None and trip.get("return_reconciliation"):
+        return {"ok": False, "message": "Xe đã xác nhận khóa tại Hub và đang chờ đối soát lượt trả."}
     if trip is not None and not safe_stop_confirmed:
         return {"ok": False, "message": "Cần xác nhận xe đã dừng an toàn trước khi kết thúc chuyến."}
     if trip is not None:
@@ -563,9 +619,13 @@ def report_trip_incident(
         return {"ok": False, "message": "Cần chuyến đi đang hoạt động và mô tả sự cố."}
     from modules.sub05.service import create_or_update_incident
 
-    return create_or_update_incident(
-        trip["vehicle_id"],
-        f"[Giữa hành trình {trip_id}] {description.strip()}",
-        severity=severity,
-        reported_by=student_id,
-    )
+    try:
+        return create_or_update_incident(
+            trip["vehicle_id"],
+            f"[Giữa hành trình {trip_id}] {description.strip()}",
+            severity=severity,
+            reported_by=student_id,
+        )
+    except Exception:
+        logging.getLogger(__name__).exception("Could not record en-route incident for %s", trip_id)
+        return {"ok": False, "message": "Chưa ghi nhận được sự cố. Chuyến đi vẫn đang mở."}

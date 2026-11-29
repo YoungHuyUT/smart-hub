@@ -829,49 +829,11 @@ def render(state: dict, current_user: dict) -> None:
             **_FULL,
         ):
             try:
-                my_res = sub03_service.get_student_parking_reservations(state, student_id)
-                active_req_res_ids = {
-                    req["reservation_id"]
-                    for req in state.get("charging_requests", [])
-                    if req.get("status") in (CHARGING_REQUEST_PENDING, CHARGING_REQUEST_CONFIRMED)
-                }
-                eligible = [
-                    r
-                    for r in my_res
-                    if r["hub_id"] == selected_hub_id
-                    and r["status"] in (PARKING_RESERVED, PARKING_IN_USE)
-                    and r["has_charger"]
-                    and r["reservation_id"] not in active_req_res_ids
-                ]
-                if eligible:
-                    target_res_id = eligible[0]["reservation_id"]
-                else:
-                    charger_spaces = sub03_service.get_parking_spaces_by_hub(
-                        state, selected_hub_id, only_available=True, only_with_charger=True
-                    )
-                    if not charger_spaces:
-                        raise ValueError("Hiện không còn ô đỗ có trụ sạc trống tại trạm này.")
-                    active_hold = sub03_service.get_active_hold_for_student(state, student_id)
-                    if active_hold is not None:
-                        sub03_service.release_temporary_hold(state, active_hold["hold_id"], student_id)
-                    hold = sub03_service.create_temporary_hold(state, charger_spaces[0]["space_id"], student_id)
-                    new_res = sub03_service.confirm_parking_reservation(
-                        state=state,
-                        hold_id=hold["hold_id"],
-                        student_id=student_id,
-                        license_plate=st.session_state.get("s3_pk_plate_val", "59-M1 123.45"),
-                        start_time=slot_obj[2],
-                        end_time=slot_obj[3],
-                    )
-                    target_res_id = new_res["reservation_id"]
-
-                sub03_service.create_charging_request(
-                    state=state,
-                    reservation_id=target_res_id,
-                    student_id=student_id,
-                    current_battery=int(st.session_state["s3_cg_cur_val"]),
-                    target_battery=int(st.session_state["s3_cg_tgt_val"]),
-                    departure_time=slot_obj[3],
+                sub03_service.request_charging_at_hub(
+                    state, student_id, selected_hub_id,
+                    st.session_state.get("s3_pk_plate_val", "59-M1 123.45"),
+                    slot_obj[2], slot_obj[3],
+                    int(st.session_state["s3_cg_cur_val"]), int(st.session_state["s3_cg_tgt_val"]),
                 )
                 st.session_state["s3_last_charging_receipt"] = {
                     "charger_label": f"TRỤ #{chosen_cp_idx:02d}",

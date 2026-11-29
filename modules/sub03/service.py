@@ -6,6 +6,7 @@ Calls SUB-04 service functions safely when charging schedules need updates.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import datetime, time, timedelta
 from typing import Any
 from uuid import uuid4
@@ -75,17 +76,26 @@ def occupy_dispatch_space(state, order_id: str, space_id: str, vehicle_id: str) 
 
 
 @atomic
-def release_vehicle_space(state, vehicle_id: str) -> bool:
+def release_vehicle_space(state, vehicle_id: str, exclude_space_id: str | None = None) -> bool:
+    released = False
     for space in state["parking_spaces"]:
-        if space.get("vehicle_id") == vehicle_id:
+        if space.get("vehicle_id") == vehicle_id and space["space_id"] != exclude_space_id:
             space.pop("vehicle_id", None)
             space["status"] = PARKING_UNAVAILABLE if space.get("incident_blocked") else PARKING_AVAILABLE
-            return True
-    return False
+            released = True
+    return released
 
 
 @atomic
 def park_vehicle(state, hub_id: str, vehicle_id: str) -> dict[str, Any] | None:
+    parked = next(
+        (space for space in state["parking_spaces"]
+         if space["hub_id"] == hub_id and space.get("vehicle_id") == vehicle_id
+         and space["status"] == PARKING_IN_USE),
+        None,
+    )
+    if parked is not None:
+        return parked
     spaces = free_spaces(state, hub_id)
     if not spaces:
         return None
@@ -370,6 +380,10 @@ def confirm_parking_reservation(
         None,
     )
     if existing_reservation is not None:
+        if (existing_reservation["license_plate"], existing_reservation["start_time"], existing_reservation["end_time"]) != (
+            (license_plate or "").strip().upper(), start_time, end_time
+        ):
+            raise ValueError("Lượt giữ chỗ đã được xác nhận với thông tin khác.")
         return existing_reservation
     clean_expired_holds(state, current_time)
 
@@ -393,7 +407,7 @@ def confirm_parking_reservation(
         e_clk = time.fromisoformat(str(end_time).strip())
         today_start = datetime.combine(current_time.date(), s_clk, current_time.tzinfo)
         today_end = datetime.combine(current_time.date(), e_clk, current_time.tzinfo)
-        if today_end <= today_start:
+        if today_end < today_start:
             today_end += timedelta(days=1)
         if today_end > current_time:
             arrival, departure = today_start, today_end
@@ -582,6 +596,11 @@ def create_charging_request(
     if space is None or not space["has_charger"]:
         raise ValueError(f"Ô đỗ {reservation['space_id']} không hỗ trợ trụ sạc cho xe cá nhân.")
 
+    if space.get("incident_blocked") or space["status"] == PARKING_UNAVAILABLE:
+        raise ValueError("Ô đỗ của phiếu đang bị khóa do sự cố.")
+    if not get_reference_charging_availability(state, reservation["hub_id"])["usable_points"]:
+        raise ValueError("Hub hiện chưa có trụ sạc khả dụng để tiếp nhận yêu cầu.")
+
     if not (0 <= current_battery < target_battery <= 100):
         raise ValueError("Mức pin mục tiêu phải lớn hơn mức pin hiện tại và nằm trong khoảng 1% – 100%.")
 
@@ -617,7 +636,6 @@ def create_charging_request(
         raise ValueError("Giờ dự kiến lấy xe phải ở tương lai.")
 
     number = state.get("next_charging_request_number", len(state["charging_requests"]) + 1)
-    state["next_charging_request_number"] = number + 1
     request_id = f"CHRQ-{number:04d}"
 
     charging_request: dict[str, Any] = {
@@ -647,7 +665,50 @@ def create_charging_request(
         )
 
     state["charging_requests"].append(charging_request)
+    state["next_charging_request_number"] = number + 1
     return charging_request
+
+
+@atomic
+def request_charging_at_hub(state, student_id, hub_id, license_plate, start_time, departure_time,
+                            current_battery, target_battery):
+    """Submit UC-07-01, automatically booking a bay only if the request succeeds."""
+    expire_unused_parking_reservations(state)
+    active_request_reservations = {
+        req["reservation_id"] for req in state["charging_requests"]
+        if req["status"] in (CHARGING_REQUEST_PENDING, CHARGING_REQUEST_CONFIRMED)
+    }
+    reservation = next(
+        (row for row in get_student_parking_reservations(state, student_id)
+         if row["hub_id"] == hub_id and row["has_charger"]
+         and row["status"] in (PARKING_RESERVED, PARKING_IN_USE)
+         and row["reservation_id"] not in active_request_reservations),
+        None,
+    )
+    if reservation:
+        return create_charging_request(
+            state, reservation["reservation_id"], student_id, current_battery, target_battery, departure_time
+        )
+
+    staged = deepcopy(state)
+    spaces = get_parking_spaces_by_hub(staged, hub_id, only_available=True, only_with_charger=True)
+    if not spaces:
+        raise ValueError("Hiện không còn ô đỗ có trụ sạc trống tại trạm này.")
+    hold = create_temporary_hold(staged, spaces[0]["space_id"], student_id)
+    reservation = confirm_parking_reservation(
+        staged, hold["hold_id"], student_id, license_plate, start_time, departure_time
+    )
+    request = create_charging_request(
+        staged, reservation["reservation_id"], student_id, current_battery, target_battery, departure_time
+    )
+    space = _find_space(state, reservation["space_id"])
+    space["status"] = PARKING_RESERVED
+    state["parking_reservations"].append(reservation)
+    state["charging_requests"].append(request)
+    state["temporary_holds"] = staged["temporary_holds"]
+    for key in ("next_parking_reservation_number", "next_charging_request_number"):
+        state[key] = staged[key]
+    return request
 
 
 def get_student_charging_requests(

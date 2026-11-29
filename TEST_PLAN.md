@@ -58,6 +58,21 @@ Chạy theo thứ tự dưới đây hoặc dùng lượt dữ liệu mới cho 
 
 Ghi mỗi kết quả theo dạng **mã ca · giờ thử · dữ liệu dùng · kết quả thực tế · đạt/chưa đạt · ảnh hoặc bước tái hiện**. Các phép đo đáp ứng cần ghi điều kiện và số phiên đồng thời.
 
+## Hồi quy luồng ngoại lệ sau review
+
+Chạy riêng các ca nghiệp vụ với `python -m unittest discover -s tests -p "test_exception_flows.py" -v`. Các ca giả lập lỗi gọi service dùng dữ liệu khởi tạo mới.
+
+| Phân hệ | Ca lỗi | Kết quả sau lỗi và khi thử lại |
+|---|---|---|
+| SUB-01 · UC-03 | Cho riêng một trụ mất kết nối. Dùng lại mã yêu cầu đặt xe cho một Hub khác. | Đặt xe dùng chung tại Hub vẫn hợp lệ nếu dịch vụ xe còn hoạt động. Cùng mã và thông tin trả phiếu cũ. Thông tin khác bị từ chối. |
+| SUB-02 · UC-05 | Giả lập lỗi nhận nhu cầu sạc sau xác nhận khóa. Trên Student, thử **Thử đối soát lượt trả**. | Có trạng thái chờ đối soát. Thử lại cùng chuyến dùng đúng ô đã ghi và chỉ tạo một yêu cầu sạc. ACK khóa thất bại trước khi ghi nhận thì giữ nguyên lượt đi và ô đỗ. |
+| SUB-02/05 · UC-14 A1 | Báo sự cố giữa đường khi đang có chuyến. | Xuất hiện hồ sơ sự cố. Chuyến còn mở và chưa cấp ô đỗ. Xác nhận dừng an toàn được xử lý tại Operator. |
+| SUB-03 · UC-07-01 | Mở **Đăng ký lịch sạc** khi chưa có phiếu. Nhập pin hiện tại 95%, mục tiêu 85%. | UI báo lỗi. Số phiếu đỗ, yêu cầu sạc và ô trống không đổi. |
+| SUB-04 · UC-10 | Trụ mất kết nối dữ liệu sau khi xác nhận lịch. | Chặn bắt đầu trên trụ mất dữ liệu. Hiện lịch cần đổi. Giữ mã, giờ và phân bổ cũ trong lúc xem đề xuất. Chỉ thay trụ khi xác nhận phương án hợp lệ. |
+| SUB-05 · UC-13 | Điều chuyển hai xe, gây lỗi ghi ô cho xe thứ hai. | Hai xe vẫn trong lệnh đang điều chuyển. Ô đích vẫn giữ, không công bố cập nhật nửa lệnh. Hiện **Chờ đối soát**. Thử lại sau khi xử lý lỗi để hoàn tất cả lệnh. ETA cho biết thời gian dự kiến. Operator bấm **Hoàn tất** sau khi xác nhận xe đã đến. |
+| SUB-05 · UC-14 | Nâng hồ sơ sự cố Hub từ trung bình lên nghiêm trọng. | Giữ mã sự cố và cập nhật Hub mất kết nối. Đặt xe và điều chuyển liên quan bị chặn đến khi giải quyết. |
+| SUB-06 · UC-16 | Chụp snapshot khi có lệnh `PREPARING`. Thử đưa một bản ghi xe sai cấu trúc vào dữ liệu mẫu. | Snapshot đã loại xe và ô đỗ đang giữ khỏi tài nguyên khả dụng. Dữ liệu sai bị từ chối trước khi tạo phiên. |
+
 ## Gửi nhánh cho nhóm bằng Git
 
 Tại repo tích hợp, xác nhận đang ở `integration/submission-review`. Sau đó kiểm tra các file đã stage rồi mới commit và push.

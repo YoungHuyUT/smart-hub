@@ -147,7 +147,7 @@ class FullSubmissionSuiteTests(unittest.TestCase):
         self.assertEqual(replacement_veh["status"], "AVAILABLE")
         self.assertEqual(replacement_veh["hub_id"], "HUB-03")
 
-    def test_sub02_return_fault_report_failure_does_not_partially_return_vehicle(self) -> None:
+    def test_sub02_return_fault_report_failure_keeps_bay_for_reconciliation(self) -> None:
         reservation = sub01.create_reservation(self.state, "STU-001", "HUB-01")
         vehicle = sub02.get_available_vehicles_at_hub(self.state, "HUB-01")[0]
         pickup = sub02.pickup_vehicle(
@@ -157,25 +157,34 @@ class FullSubmissionSuiteTests(unittest.TestCase):
             vehicle["vehicle_id"],
             reservation["pickup_code"],
         )
-        before = deepcopy(self.state)
-
+        trip = pickup["trip"]
         with patch.object(
             sub05,
             "create_or_update_incident",
             side_effect=RuntimeError("incident service unavailable"),
         ):
-            result = sub02.return_vehicle(
-                self.state,
-                "STU-001",
-                pickup["trip"]["trip_id"],
-                "HUB-02",
-                65,
-                fault_description="Brake failure",
-            )
+            with self.assertLogs(sub02.__name__, level="ERROR"):
+                result = sub02.return_vehicle(
+                    self.state,
+                    "STU-001",
+                    pickup["trip"]["trip_id"],
+                    "HUB-02",
+                    65,
+                    fault_description="Brake failure",
+                )
 
         self.assertFalse(result["ok"])
-        self.assertEqual(result["status"], "INCIDENT_REPORT_FAILED")
-        self.assertEqual(self.state, before)
+        self.assertEqual(result["status"], "RETURN_RECONCILIATION_REQUIRED")
+        self.assertTrue(trip["is_active"])
+        space_id = trip["return_reconciliation"]["space_id"]
+        reconciled = sub02.return_vehicle(
+            self.state, "STU-001", trip["trip_id"], "HUB-02", 65, fault_description="Brake failure",
+        )
+        self.assertTrue(reconciled["ok"], reconciled)
+        self.assertEqual(vehicle["status"], "UNAVAILABLE")
+        self.assertEqual(trip["returned_space_id"], space_id)
+        self.assertEqual(len(self.state["incidents"]), 1)
+        self.assertFalse(trip["is_active"])
 
     # ------------------------------------------------------------------
     # SUB-03: TC-SUB03-001..005 & Same-Minute Clock-Drift Resilience

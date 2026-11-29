@@ -108,9 +108,8 @@ def point_validity(point: dict[str, Any], now: datetime | None = None) -> str:
     return "DISCONNECTED" if (now_ts - last_ts) > 1800 else "VALID"
 
 
-def hub_validity(
-    state: dict[str, Any], hub: dict[str, Any], now: datetime | None = None
-) -> str:
+def hub_connection_validity(hub: dict[str, Any], now: datetime | None = None) -> str:
+    """Evaluate the Hub connection separately from device telemetry."""
     quality = hub.get("data_validity", "VALID")
     if quality != "VALID":
         return quality
@@ -121,6 +120,15 @@ def hub_validity(
         now_ts = (now or datetime.now().astimezone()).timestamp()
         if (now_ts - last_ts) > 1800:
             return "STALE"
+    return "VALID"
+
+
+def hub_validity(
+    state: dict[str, Any], hub: dict[str, Any], now: datetime | None = None
+) -> str:
+    direct = hub_connection_validity(hub, now)
+    if direct != "VALID":
+        return direct
     points = [p for p in state.get("charging_points", []) if p.get("hub_id") == hub["hub_id"]]
     point_states = {point_validity(p, now) for p in points}
     if "DISCONNECTED" in point_states:

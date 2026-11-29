@@ -16,7 +16,9 @@ from shared.enums import (
     RESERVATION_EXPIRED,
     RESERVATION_PENDING,
 )
-from shared.state import atomic, available_vehicle, free_spaces, hub_validity
+from shared.state import (
+    atomic, available_vehicle, free_spaces, hub_connection_validity, point_validity,
+)
 
 DEMO_RESERVATION_TTL_MINUTES = 30
 
@@ -68,6 +70,7 @@ def expire_pending_reservations(
     return expired_count
 
 
+@atomic
 def get_hub_list(state: dict[str, Any]) -> list[dict[str, Any]]:
     """Return Hub summaries and read-only availability counts (UC-01)."""
     expire_pending_reservations(state)
@@ -83,11 +86,12 @@ def get_hub_list(state: dict[str, Any]) -> list[dict[str, Any]]:
             1
             for cp in hub_points
             if cp["status"] == "AVAILABLE" and not cp.get("incident_blocked")
+            and not cp.get("allocation_blocked") and point_validity(cp) == "VALID"
         )
         active_res = len(_active_reservations(state, hub_id))
         uncommitted_vehicles = max(0, available_vehicles - active_res)
         slot_room = max(0, hub["reservation_capacity"] - hub["reserved_slot_count"])
-        validity = hub_validity(state, hub)
+        validity = hub_connection_validity(hub)
 
         summaries.append(
             {
@@ -100,7 +104,10 @@ def get_hub_list(state: dict[str, Any]) -> list[dict[str, Any]]:
                 "available_charging_point_count": available_points,
                 "total_charging_point_count": len(hub_points),
                 "available_reservation_slots": slot_room,
-                "can_accept_reservation": slot_room > 0 and uncommitted_vehicles > 0 and validity != "DISCONNECTED",
+                "can_accept_reservation": (
+                    slot_room > 0 and uncommitted_vehicles > 0
+                    and validity != "DISCONNECTED"
+                ),
                 "data_validity": validity,
                 "data_updated_at": hub.get("data_updated_at"),
             }
@@ -170,6 +177,9 @@ def create_reservation(
     current_time = now or _now()
     expire_pending_reservations(state, current_time)
 
+    if type(ttl_minutes) is not int or ttl_minutes <= 0:
+        raise ValueError("Thời gian giữ chỗ phải là số phút nguyên dương.")
+
     if idempotency_key:
         existing = next(
             (
@@ -181,12 +191,15 @@ def create_reservation(
             None,
         )
         if existing is not None:
+            duration = _parse_datetime(existing["expires_at"]) - _parse_datetime(existing["created_at"])
+            if existing["hub_id"] != hub_id or duration != timedelta(minutes=ttl_minutes):
+                raise ValueError("Mã yêu cầu đã được dùng cho thông tin đặt xe khác.")
             return existing
 
     hub = _find_hub(state, hub_id)
     if hub is None:
         raise ValueError("Không tìm thấy Mobility Hub.")
-    if hub_validity(state, hub, current_time) == "DISCONNECTED":
+    if hub_connection_validity(hub, current_time) == "DISCONNECTED":
         raise ValueError("Hub đang mất kết nối dữ liệu (DISCONNECTED), chưa thể tạo reservation.")
 
     available_slots = hub["reservation_capacity"] - hub["reserved_slot_count"]
