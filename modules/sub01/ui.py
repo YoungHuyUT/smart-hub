@@ -20,14 +20,6 @@ _FULL = (
     else {"use_container_width": True}
 )
 
-_VN_HUB_NAMES = {
-    "HUB-01": "Trạm Ga Metro ĐHQG",
-    "HUB-02": "Trạm KTX Khu A",
-    "HUB-03": "Trạm ĐH Bách Khoa (CS2)",
-    "HUB-04": "Trạm ĐH Công nghệ Thông tin (UIT)",
-    "HUB-05": "Trạm KTX Khu B",
-}
-
 _SUB01_CSS = """
 <style>
 .s1-greet-sub {
@@ -537,17 +529,6 @@ div[class*="st-key-s1_fvh_"] button [data-testid="stMarkdownContainer"] p:nth-ch
 """
 
 
-def _vn_hub(hub_obj: dict) -> str:
-    return _VN_HUB_NAMES.get(hub_obj["hub_id"], hub_obj["name"])
-
-
-def _short_name(full_name: str) -> str:
-    parts = [p for p in (full_name or "").strip().split() if p]
-    if len(parts) >= 2:
-        return f"{parts[-2]} {parts[-1]}"
-    return parts[0] if parts else "Sinh viên"
-
-
 def _initials(full_name: str) -> str:
     parts = [p for p in (full_name or "").strip().split() if p]
     if len(parts) >= 2:
@@ -631,7 +612,6 @@ def render(state: dict, current_user: dict) -> None:
         enriched_hubs.append(
             {
                 **h,
-                "name": _vn_hub(h),
                 "index": idx,
                 "total_vehicles": len(h_vehs),
                 "total_parking": len(h_parks),
@@ -663,7 +643,7 @@ def render(state: dict, current_user: dict) -> None:
             st.session_state["s1_view"] = "home"
             st.rerun()
 
-        hub_name = hub_by_id.get(rsv["hub_id"], {}).get("name", _VN_HUB_NAMES.get(rsv["hub_id"], rsv["hub_id"]))
+        hub_name = hub_by_id.get(rsv["hub_id"], {}).get("name", rsv["hub_id"])
         spaced_code = " ".join(list(str(rsv["pickup_code"])))
 
         st.markdown(
@@ -947,7 +927,7 @@ def render(state: dict, current_user: dict) -> None:
     h_left, h_mid, h_right = st.columns([2.5, 1.35, 0.7])
     h_left.markdown(
         f"""
-        <div class="s1-greet-sub">Xin chào, {escape(_short_name(display_name))}</div>
+        <div class="s1-greet-sub">Xin chào, {escape(display_name)}</div>
         <div class="s1-greet-title">Mobility Hub</div>
         """,
         unsafe_allow_html=True,

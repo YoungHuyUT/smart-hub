@@ -366,8 +366,7 @@ _CSS = """
 .st-key-sub05_root [class*="st-key-sub05_open_"] button *,
 .st-key-sub05_root [class*="st-key-sub05_open_"] button p{
   font-weight:600 !important;color:#111827 !important;font-size:.94rem !important;
-  text-align:left !important;white-space:nowrap !important;
-  overflow:hidden !important;text-overflow:ellipsis !important
+  text-align:left !important;white-space:normal !important;overflow-wrap:anywhere
 }
 .st-key-sub05_root [class*="st-key-sub05_open_"] button:hover *{
   color:#658520 !important;text-decoration:underline !important
@@ -505,10 +504,6 @@ _CSS = """
 /* Responsive adjustments */
 @media(max-width:1100px){
   .st-key-sub05_root .s5-bars-grid{grid-template-columns:1fr 1fr;gap:12px}
-  .st-key-sub05_root [class*="st-key-sub05_open_"] button *,
-  .st-key-sub05_root [class*="st-key-sub05_open_"] button p{
-    white-space:normal !important;overflow-wrap:anywhere
-  }
 }
 @media(max-width:760px){
   .st-key-sub05_root .s5-m-n{font-size:1.8rem}
@@ -614,6 +609,8 @@ def _go_other(label: str, hub_id: str | None = None) -> None:
 def _follow(target: str, hub_id: str | None = None) -> None:
     if target.startswith("other:"):
         _go_other(target.split(":", 1)[1], hub_id=hub_id)
+    elif target == "dispatch":
+        _go(target, sub05_tgt=hub_id)
     else:
         _go(target, hub_id)
 
@@ -648,6 +645,10 @@ def _bar(label: str, m: dict, near_text: str, stale: bool) -> str:
     note = ""
     if stale:
         note = '<div class="s5-note s5-note-old">Dữ liệu có thể cũ</div>'
+    elif m["near"] and m.get("unassigned") == 0:
+        cls = "s5-old"
+        text = "Lệnh bổ sung cần đối soát" if m["uncovered"] else "Đã có lệnh bổ sung"
+        note = f'<div class="s5-note s5-note-old">{text}</div>'
     elif m["near"]:
         note = f'<div class="s5-note s5-note-bad">Near Capacity · {esc(near_text)}</div>'
     return (
@@ -697,7 +698,7 @@ def _page_overview(data: dict, user: str) -> None:
     cards = [
         ("Khả dụng", totals["free"], f"AVAILABLE · trên tổng {totals['total']} xe", "lime"),
         ("Đang dùng", totals["in_use"], "IN_USE", "plain"),
-        ("Đã đặt", totals["held"], "RESERVED", "blue"),
+        ("Đã đặt", totals["held"], "Trong số xe khả dụng", "blue"),
         ("Sự cố", totals["unavailable"], "UNAVAILABLE", "red"),
         ("Điều chuyển", totals["transiting"], "TRANSITING", "green"),
     ]
@@ -742,14 +743,14 @@ def _page_overview(data: dict, user: str) -> None:
                     '<div class="s5-bars-grid">'
                     + _bar("Xe khả dụng", hub["vehicles"], "sắp hết xe", hub["stale"])
                     + _bar("Chỗ đỗ trống", hub["parking"], "sắp hết chỗ đỗ", hub["stale"])
-                    + _bar("Cổng sạc rảnh", hub["charging"], "sắp hết cổng sạc", hub["stale"])
+                    + _bar("Cổng sạc rảnh", hub["charging"], "sắp hết cổng sạc", not hub["charging"]["reliable"])
                     + f'<div class="s5-bars-badge">{badge_html}</div>'
                     + "</div>",
                     unsafe_allow_html=True,
                 )
 
     with st.container(border=True, key="s5_panel_alerts"):
-        st.markdown('<div class="s5-h">Cảnh báo cần xử lý</div>', unsafe_allow_html=True)
+        st.markdown('<div class="s5-h">Cảnh báo &amp; theo dõi</div>', unsafe_allow_html=True)
         if not data["alerts"]:
             st.markdown(
                 '<div class="s5-empty-alert">Hiện không có cảnh báo nào cần xử lý.</div>',
@@ -759,28 +760,23 @@ def _page_overview(data: dict, user: str) -> None:
             tone = "bad" if alert["kind"] == "incident" else "warn"
             with st.container(key=f"s5_alert_{tone}_{index}"):
                 text_col, action_col = _cols([7.8, 2.2], vertical_alignment="center")
-                if alert["kind"] == "capacity":
-                    body = f'<b>{esc(alert["hub_name"])}</b> {esc(alert["detail"])}'
-                    label = "Điều chuyển xe →"
-                    go_args = (alert["action"],)
-                    go_kwargs = {"sub05_tgt": alert["hub_id"]}
-                elif alert["kind"] == "stale":
-                    body = f'<b>{esc(alert["hub_name"])}</b> {esc(alert["detail"])}'
-                    label = "Xem trạm →"
-                    go_args = ("hub", alert["hub_id"])
-                    go_kwargs = {}
-                else:
-                    body = esc(alert["detail"])
-                    label = "Xử lý sự cố →"
-                    go_args = (alert["action"],)
-                    go_kwargs = {}
+                label, target = {
+                    "dispatch": ("Điều chuyển xe →", "dispatch"),
+                    "track_dispatch": ("Theo dõi xe đến →", "hub"),
+                    "review_dispatch": ("Kiểm tra lệnh →", "hub"),
+                    "hub": ("Xem trạm →", "hub"),
+                    "charging": ("Xem trụ sạc →", "other:Giám sát tài nguyên sạc"),
+                    "incidents": ("Xử lý sự cố →", "incidents"),
+                }[alert["action"]]
+                body = esc(alert["detail"])
+                if alert["kind"] != "incident":
+                    body = f'<b>{esc(alert["hub_name"])}</b> {body}'
                 text_col.markdown(f'<div class="s5-alert-txt">{body}</div>', unsafe_allow_html=True)
                 action_col.button(
                     label,
                     key=f"sub05_alert_{tone}_{index}",
-                    on_click=_go,
-                    args=go_args,
-                    kwargs=go_kwargs,
+                    on_click=_follow,
+                    args=(target, alert["hub_id"]),
                     **_FULL,
                 )
 
@@ -818,7 +814,7 @@ def _page_hub(hub_id: str) -> None:
     v, p, c = s["vehicles"], s["parking"], s["charging"]
     stats = [
         ("Xe khả dụng", v, f"/ {v['total']} xe ({v['pct']}%)"),
-        ("Chỗ đỗ xe còn trống", p, f"/ {p['total']} chỗ ({d['parking_occupied_pct']}% đỗ)"),
+        ("Chỗ đỗ xe còn trống", p, f"/ {p['total']} chỗ ({d['parking_occupied_pct']}% đã dùng, giữ hoặc khóa)"),
         ("Cổng sạc sẵn sàng", c, f"/ {c['total']} cổng ({c['pct']}%)"),
     ]
     stat_html = '<div class="s5-hub-stats">'
@@ -900,27 +896,34 @@ def _page_hub(hub_id: str) -> None:
 
         with st.container(border=True, key="s5_panel_incoming"):
             st.markdown('<div class="s5-h">Lệnh điều chuyển đang đến</div>', unsafe_allow_html=True)
-            names = {r["hub_id"]: _hub_label(r) for r in service.get_network_dashboard()["hubs"]}
             if not d["incoming_orders"]:
                 st.caption("Không có lệnh điều chuyển nào đang đến Hub này.")
             for o in d["incoming_orders"]:
+                text, tone = ORDER_TEXT.get(o["status"], (o["status"], "gray"))
+                transiting = o["status"] == service.DISPATCH_TRANSITING
+                note = "Đang giữ ô tiếp nhận"
+                if transiting:
+                    eta = _fmt_dt(o["eta"], " ")[-8:-3]
+                    note = f"Dự kiến đến {eta}" if o["eta"] else "Chưa có giờ dự kiến đến"
+                    if o["eta"] and not o["minutes_left"]:
+                        note += " · Chờ xác nhận đến"
                 st.markdown(
-                    f'<div class="s5-box"><div style="text-align:right">{_pill("TRANSITING (Đang giao)", "purple")}</div>'
+                    f'<div class="s5-box"><div style="text-align:right">{_pill(text, tone)}</div>'
                     f'<div style="display:flex;justify-content:space-between;margin-top:6px">'
-                    f'<span>Nguồn: <b>{esc(names.get(o["source_hub_id"], o["source_hub_id"]))}</b></span>'
-                    f'<span>Đích: <b>{esc(names.get(o["target_hub_id"], o["target_hub_id"]))}</b></span></div>'
-                    f'<div style="display:flex;justify-content:space-between;margin-top:6px" class="s5-dim">'
-                    f'<span>Số lượng: <b>{esc(_qty_text(o["quantities"]))}</b></span>'
-                    f'<span style="color:#15803d;font-weight:600">Dự kiến đến: '
-                    f'{esc(_fmt_dt(o["eta"], " ")[-8:-3])} (còn {o["minutes_left"]}p)</span></div></div>',
+                    f'<span><b>{esc(o["order_id"])}</b> · {esc(o["source_name"])}</span>'
+                    f'<span>{esc(_qty_text(o["quantities"]))}</span></div>'
+                    f'<div class="s5-dim" style="margin-top:6px">{esc(note)}</div></div>',
                     unsafe_allow_html=True,
                 )
-                st.button(
-                    "Xác nhận đã đến",
-                    key=f"sub05_arrive_{o['order_id']}",
-                    on_click=_complete_order,
-                    args=(o["order_id"],),
-                )
+                if problem := o.get("dispatch_problem"):
+                    st.caption(f"Cần kiểm tra · {problem}")
+                if transiting:
+                    st.button(
+                        "Xác nhận đã đến",
+                        key=f"sub05_arrive_{o['order_id']}",
+                        on_click=_complete_order,
+                        args=(o["order_id"],),
+                    )
 
         with st.container(border=True, key="s5_panel_hub_inc"):
             st.markdown('<div class="s5-h">Sự cố cần can thiệp</div>', unsafe_allow_html=True)
@@ -976,6 +979,7 @@ def _cancel_order(order_id: str) -> None:
 def _page_dispatch(data: dict, user: str) -> None:
     st.markdown('<div class="s5-page-title">Điều chuyển xe</div>', unsafe_allow_html=True)
     hubs = {h["hub_id"]: _hub_label(h) for h in data["hubs"]}
+    unreliable_hubs = {h["hub_id"] for h in data["hubs"] if h["stale"]}
     ids = list(hubs)
 
     with st.container(border=True, key="s5_panel_dispatch_form"):
@@ -1024,7 +1028,7 @@ def _page_dispatch(data: dict, user: str) -> None:
             if info["held_for_reservations"]
             else ""
         )
-        incoming_note = f" · {cap['incoming']} xe đang trên đường tới" if cap["incoming"] else ""
+        incoming_note = f" · {cap['incoming']} xe đã có lệnh đến" if cap["incoming"] else ""
         c_src.markdown(
             f'<div class="s5-field-sub">Khả dụng: <b>{info["max_transferable"]} xe</b> '
             f'({esc(by_type or "không có xe")}){esc(held_note)}</div>',
@@ -1032,7 +1036,7 @@ def _page_dispatch(data: dict, user: str) -> None:
         )
         c_tgt.markdown(
             f'<div class="s5-field-sub">Có thể tiếp nhận: <b>{cap["can_receive"]} chỗ</b> '
-            f'({cap["free_spaces"]} chỗ trống vật lý{esc(incoming_note)})</div>',
+            f'({cap["free_spaces"]} ô còn trống, gồm ô đã giữ cho điều chuyển{esc(incoming_note)})</div>',
             unsafe_allow_html=True,
         )
 
@@ -1066,18 +1070,21 @@ def _page_dispatch(data: dict, user: str) -> None:
         total = sum(quantities.values())
         beyond_source = total > info["max_transferable"]
         beyond_destination = total > cap["can_receive"]
+        connection_unreliable = bool({src, tgt} & unreliable_hubs)
         with c_btn:
             st.markdown('<div class="s5-field-lbl"></div>', unsafe_allow_html=True)
             confirm = st.button(
                 "Xác nhận điều phối",
                 type="primary",
                 key="sub05_confirm",
-                disabled=total == 0 or src == tgt or beyond_source or beyond_destination,
+                disabled=total == 0 or src == tgt or beyond_source or beyond_destination or connection_unreliable,
                 **_FULL,
             )
 
         if src == tgt:
             st.warning("Hub nguồn và Hub đích phải khác nhau.")
+        if connection_unreliable:
+            st.warning("Dữ liệu trạm nguồn hoặc trạm đích chưa đáng tin cậy. Hãy chờ dữ liệu mới.")
         if beyond_source:
             st.warning(f"Số lượng vượt quá {info['max_transferable']} xe khả dụng tại Hub nguồn.")
         if beyond_destination:
@@ -1119,7 +1126,11 @@ def _page_dispatch(data: dict, user: str) -> None:
                 )
             for idx, o in enumerate(orders):
                 row = _cols(widths, vertical_alignment="center")
-                row[0].markdown(f'<div class="s5-cell s5-dim">{esc(_fmt_dt(o["created_at"]))}</div>', unsafe_allow_html=True)
+                row[0].markdown(
+                    f'<div class="s5-cell"><b>{esc(o["order_id"])}</b>'
+                    f'<div class="s5-dim">{esc(_fmt_dt(o["created_at"]))}</div></div>',
+                    unsafe_allow_html=True,
+                )
                 row[1].markdown(f'<div class="s5-cell s5-strong">{esc(hubs.get(o["source_hub_id"], o["source_hub_id"]))}</div>', unsafe_allow_html=True)
                 row[2].markdown(f'<div class="s5-cell s5-strong">{esc(hubs.get(o["target_hub_id"], o["target_hub_id"]))}</div>', unsafe_allow_html=True)
                 row[3].markdown(

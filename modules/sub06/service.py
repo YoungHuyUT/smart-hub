@@ -92,7 +92,14 @@ def get_network_snapshot(
             raise SimulationInputError(f"Dữ liệu {key} chứa bản ghi sai cấu trúc.")
         copied[key] = deepcopy(value)
 
-    captured = captured_at or datetime.now().astimezone()
+    captured = (captured_at or datetime.now()).astimezone()
+    from modules.sub01.service import expire_pending_reservations
+
+    try:
+        expire_pending_reservations(copied, captured)
+    except (KeyError, TypeError, ValueError):
+        raise SimulationInputError("Dữ liệu đặt xe thiếu thông tin hoặc sai định dạng.") from None
+
     held_vehicles = {}
     for order in copied["dispatch_orders"]:
         status = order.get("status")
@@ -571,9 +578,10 @@ def generate_recommendations(result: dict[str, Any]) -> list[dict[str, str]]:
             recommendations.append(
                 {
                     "action": f"Điều chuyển khoảng {shortage} xe khả dụng từ {donor['name']} sang Hub đang thiếu.",
-                    "feasibility": f"Khả thi · Nguồn có {donor['available']} xe",
-                    "reason": f"{donor['name']} còn dư xe sau khi giữ dự phòng tại chỗ; cần Operator xác nhận lệnh tại UC-13.",
+                    "feasibility": f"Khả thi · Nguồn có thể xuất {donor['available']} xe",
+                    "reason": f"{donor['name']} còn dư xe sau khi giữ xe đặt trước và dự phòng. Xác nhận lệnh tại UC-13.",
                     "nav_target": "dispatch",
+                    "source_hub_id": donor["hub_id"],
                     "nav_label": "Điều chuyển xe →",
                 }
             )
@@ -945,25 +953,39 @@ def _find_vehicle_donor(
     shortage: int = 1,
 ) -> dict[str, Any] | None:
     hubs = {hub.get("hub_id"): hub for hub in records.get("hubs", [])}
+    target_spaces = sum(
+        space.get("hub_id") == selected_hub_id and space.get("status") == "AVAILABLE"
+        for space in records.get("parking_spaces", [])
+    )
+    if target_spaces < shortage:
+        return None
+
+    pending: dict[str, int] = {}
+    for reservation in records.get("reservations", []):
+        if reservation.get("status") == "PENDING":
+            hub_id = reservation.get("hub_id")
+            pending[hub_id] = pending.get(hub_id, 0) + 1
+
     counts: dict[str, int] = {}
     for vehicle in records.get("vehicles", []):
         battery = vehicle.get("battery_level")
         if (
             vehicle.get("status") == "AVAILABLE"
+            and not vehicle.get("incident_blocked")
             and isinstance(battery, (int, float))
             and not isinstance(battery, bool)
             and battery >= _MIN_OPERATING_BATTERY
         ):
             counts[vehicle.get("hub_id")] = counts.get(vehicle.get("hub_id"), 0) + 1
-    candidates = [
-        {
-            "hub_id": hub_id,
-            "name": hubs.get(hub_id, {}).get("name", str(hub_id)),
-            "available": count,
-        }
-        for hub_id, count in counts.items()
-        if hub_id != selected_hub_id and count >= shortage + 1
-    ]
+    candidates = []
+    for hub_id, count in counts.items():
+        hub = hubs.get(hub_id)
+        if hub_id == selected_hub_id or not hub or hub.get("data_validity", "VALID") != "VALID":
+            continue
+        held = max(int(hub.get("reserved_slot_count", 0) or 0), pending.get(hub_id, 0))
+        transferable = count - held - 1
+        if transferable >= shortage:
+            candidates.append({"hub_id": hub_id, "name": hub["name"], "available": transferable})
     return max(candidates, key=lambda item: item["available"], default=None)
 
 

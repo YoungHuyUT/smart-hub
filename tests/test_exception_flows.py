@@ -87,6 +87,61 @@ class ExceptionFlowTests(unittest.TestCase):
         self.assertTrue(trips.return_vehicle(*arguments)["ok"])
         self.assertEqual(len(self.spaces_for(vehicle)), 1)
 
+    def test_charging_options_distinguish_free_points_from_parking_bays(self):
+        hub_id = "HUB-01"
+        now = datetime.now().astimezone().replace(second=0, microsecond=0)
+        start = now + timedelta(hours=1)
+        end = start + timedelta(hours=1)
+        hold = parking.create_temporary_hold(self.state, "PS-001", "PSTU-001")
+        owned = parking.confirm_parking_reservation(
+            self.state, hold["hold_id"], "PSTU-001", "59A-12345", start.isoformat(), end.isoformat()
+        )
+        for space in self.state["parking_spaces"]:
+            if space["hub_id"] == hub_id and space["has_charger"]:
+                space["status"] = "RESERVED"
+
+        self.assertTrue(charging.get_reference_point_ids(self.state, hub_id, start, end))
+        blocked = parking.get_charging_booking_option(self.state, "PSTU-002", hub_id, start, end)
+        self.assertEqual(blocked["reason"], "Hết ô đỗ hỗ trợ sạc")
+        self.assertFalse(blocked["point_ids"])
+
+        option = parking.get_charging_booking_option(self.state, "PSTU-001", hub_id, start, end)
+        self.assertEqual(option["point_ids"], ["CP-001", "CP-002"])
+        request = parking.request_charging_at_hub(
+            self.state, "PSTU-001", hub_id, "59A-12345", start.isoformat(), end.isoformat(), 30, 85,
+            preferred_point_id="CP-002",
+        )
+        self.assertEqual(len(self.state["parking_reservations"]), 1)
+        self.assertEqual(request["reservation_id"], owned["reservation_id"])
+        self.assertEqual(datetime.fromisoformat(request["start_time"]), start)
+        self.assertEqual(datetime.fromisoformat(request["end_time"]), end)
+        self.assertEqual(request["status"], "PENDING")
+        self.assertFalse(self.state["charging_schedules"])
+        proposal = charging.propose_charging_schedule(self.state, request["request_id"])
+        self.assertEqual(proposal["charging_point_id"], "CP-002")
+
+    def test_operator_can_schedule_remaining_time_of_student_charging_window(self):
+        now = datetime.now().astimezone().replace(second=0, microsecond=0)
+        requested_start = now + timedelta(minutes=1)
+        requested_end = now + timedelta(hours=1)
+        with patch.object(parking, "_now", return_value=now), patch.object(charging, "_now", return_value=now):
+            request = parking.request_charging_at_hub(
+                self.state, "PSTU-001", "HUB-03", "59A-12345",
+                requested_start.isoformat(), requested_end.isoformat(), 30, 85,
+                preferred_point_id="CP-009",
+            )
+
+        with patch.object(charging, "_now", return_value=now + timedelta(minutes=4)):
+            draft = charging.propose_charging_schedule(self.state, request["request_id"])
+            confirmed = charging.confirm_charging_schedule(self.state, draft["schedule_id"])
+        self.assertEqual(datetime.fromisoformat(confirmed["start_time"]), now + timedelta(minutes=5))
+        self.assertEqual(datetime.fromisoformat(confirmed["end_time"]), requested_end)
+        self.assertEqual(datetime.fromisoformat(request["start_time"]), requested_start)
+
+        with patch.object(charging, "_now", return_value=requested_end):
+            self.assertEqual(charging.expire_unused_schedules(self.state), 1)
+            self.assertEqual(self.state["charging_schedules"][0]["status"], "EXPIRED")
+
     def test_invalid_automatic_charge_booking_changes_no_space_or_hold(self):
         before = deepcopy(self.state)
         with self.assertRaisesRegex(ValueError, "Mức pin mục tiêu"):
@@ -102,7 +157,9 @@ class ExceptionFlowTests(unittest.TestCase):
         before = deepcopy(self.state)
         with self.assertRaisesRegex(ValueError, "trụ sạc khả dụng"):
             parking.request_charging_at_hub(
-                self.state, "PSTU-001", "HUB-03", "59A-12345", "07:00", "22:00", 30, 85,
+                self.state, "PSTU-001", "HUB-03", "59A-12345",
+                (datetime.now().astimezone() + timedelta(hours=1)).isoformat(),
+                (datetime.now().astimezone() + timedelta(hours=2)).isoformat(), 30, 85,
             )
         self.assertEqual(self.state, before)
 
@@ -131,6 +188,100 @@ class ExceptionFlowTests(unittest.TestCase):
             self.assertEqual(replacement["charging_point_id"], preview["replacement"])
             self.assertEqual(replacement["start_time"], confirmed["start_time"])
             self.assertEqual(replacement["end_time"], confirmed["end_time"])
+
+    def test_incoming_dispatch_covers_shortage_without_marking_vehicle_available(self):
+        hub_id = "HUB-02"
+        healthy = operations.get_transferable_vehicles(hub_id)["vehicles"]
+        for vehicle in healthy[3:]:
+            vehicle["status"] = "UNAVAILABLE"
+        incident = operations.create_or_update_incident(healthy[0]["vehicle_id"], "Lỗi xe")["incident"]
+
+        def shortage_state():
+            dashboard = operations.get_network_dashboard()
+            hub = next(row for row in dashboard["hubs"] if row["hub_id"] == hub_id)
+            alerts = [alert for alert in dashboard["alerts"] if alert["hub_id"] == hub_id]
+            view = next(row for row in operations.get_incident_views() if row["incident_id"] == incident["incident_id"])
+            return hub["vehicles"], [alert["action"] for alert in alerts], view
+
+        stock, actions, view = shortage_state()
+        self.assertEqual((stock["free"], stock["total"], stock["uncovered"]), (2, 10, 1))
+        self.assertEqual(actions, ["dispatch"])
+        self.assertIn("Thiếu 1 xe", view["impact"])
+
+        donor = operations.get_transferable_vehicles("HUB-01")["vehicles"][0]
+        result = operations.create_dispatch_order("HUB-01", hub_id, [donor["vehicle_id"]])
+        order = result["order"]
+        stock, actions, view = shortage_state()
+        self.assertEqual((stock["free"], stock["preparing"], stock["uncovered"]), (2, 1, 0))
+        self.assertEqual(actions, ["track_dispatch"])
+        self.assertIn("1 xe chờ xuất", view["impact"])
+
+        self.assertTrue(operations.cancel_dispatch_order(order["order_id"])["ok"])
+        self.assertEqual(shortage_state()[1], ["dispatch"])
+        order = operations.create_dispatch_order("HUB-01", hub_id, [donor["vehicle_id"]])["order"]
+        self.assertTrue(operations.depart_dispatch_order(order["order_id"])["ok"])
+        stock, actions, view = shortage_state()
+        self.assertEqual((stock["free"], stock["on_the_way"], stock["uncovered"]), (2, 1, 0))
+        self.assertEqual(actions, ["track_dispatch"])
+        self.assertIn("1 xe đang đến", view["impact"])
+        self.assertEqual(donor["hub_id"], "HUB-01")
+
+        capacity = operations.get_receiving_capacity(hub_id)
+        blocked = operations.create_or_update_incident(order["space_ids"][0], "Ô bị khóa")["incident"]
+        self.assertEqual(operations.get_receiving_capacity(hub_id)["free_spaces"], capacity["free_spaces"] - 1)
+        stock, actions, view = shortage_state()
+        self.assertEqual((stock["on_the_way"], stock["needs_review"], stock["uncovered"]), (0, 1, 1))
+        self.assertEqual(actions, ["review_dispatch"])
+        self.assertIn("Cần đối soát", view["impact"])
+        self.assertFalse(operations.complete_dispatch_order(order["order_id"])["ok"])
+        self.assertTrue(operations.resolve_incident(blocked["incident_id"])["ok"])
+        self.assertTrue(operations.complete_dispatch_order(order["order_id"])["ok"])
+        stock, actions, view = shortage_state()
+        self.assertEqual((stock["free"], stock["total"], stock["uncovered"]), (3, 11, 0))
+        self.assertFalse(actions)
+        self.assertEqual(view["status"], "OPEN")
+        self.assertIn("Hub đủ xe", view["impact"])
+        alerts = [
+            log for log in self.state["audit_logs"]
+            if log["action"] == "NEAR_CAPACITY_ALERT" and log["hub_id"] == hub_id
+        ]
+        self.assertEqual(len(alerts), 1)
+
+    def test_departure_failure_keeps_vehicles_and_spaces_unchanged(self):
+        vehicles = operations.get_transferable_vehicles("HUB-01")["vehicles"][:2]
+        order = operations.create_dispatch_order("HUB-01", "HUB-02", [v["vehicle_id"] for v in vehicles])["order"]
+        move = trips.mark_vehicle_dispatched
+        before = deepcopy(self.state)
+
+        def fail_second(state, vehicle_id):
+            if vehicle_id == vehicles[1]["vehicle_id"]:
+                raise RuntimeError("departure write failed")
+            move(state, vehicle_id)
+
+        with patch.object(trips, "mark_vehicle_dispatched", side_effect=fail_second):
+            with self.assertLogs(operations.__name__, level="ERROR"):
+                self.assertFalse(operations.depart_dispatch_order(order["order_id"])["ok"])
+        self.assertEqual(self.state, before)
+        self.assertTrue(operations.depart_dispatch_order(order["order_id"])["ok"])
+        self.assertTrue(all(vehicle["status"] == "TRANSITING" for vehicle in vehicles))
+
+    def test_bad_charger_telemetry_only_pauses_charging_alerts(self):
+        hub_id = "HUB-04"
+        point = next(cp for cp in self.state["charging_points"] if cp["hub_id"] == hub_id)
+        point["data_validity"] = "DISCONNECTED"
+        hub = operations.get_hub_detail(hub_id)
+        self.assertEqual(hub["charging_points"][0]["status"], "DISCONNECTED")
+        self.assertFalse(hub["summary"]["stale"])
+        self.assertFalse(hub["summary"]["charging"]["reliable"])
+        alerts = [a for a in operations.get_network_dashboard()["alerts"] if a["hub_id"] == hub_id]
+        self.assertEqual({a["action"] for a in alerts}, {"dispatch", "charging"})
+
+        hub_record = next(row for row in self.state["hubs"] if row["hub_id"] == hub_id)
+        hub_record["data_validity"] = "STALE"
+        result = operations.create_dispatch_order("HUB-01", hub_id, quantities={"ELECTRIC_BICYCLE": 1})
+        self.assertFalse(result["ok"])
+        self.assertIn("dữ liệu mới", result["message"])
+        self.assertFalse(self.state["dispatch_orders"])
 
     def test_completed_dispatch_keeps_destination_bay_even_when_it_sorts_first(self):
         vehicle = next(v for v in operations.get_transferable_vehicles("HUB-02")["vehicles"] if self.spaces_for(v))

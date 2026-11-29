@@ -208,11 +208,7 @@ div[data-testid="stTextInput"] input {
 def _ensure_users(state: dict[str, Any]) -> list[dict[str, str]]:
     if "users" not in state:
         state["users"] = [dict(u) for u in _DEFAULT_USERS]
-    users = state["users"]
-    student = next((user for user in users if user.get("user_id") == "STU-001"), None)
-    if student is not None:
-        student["display_name"] = "Hồ Nguyễn Thùy Dung"
-    return users
+    return state["users"]
 
 
 def _generate_user_id(users: list[dict[str, str]], role: str) -> str:

@@ -165,11 +165,11 @@ _STORE: dict[str, Any] | None = None
 _SANDBOX_STORE: dict[str, Any] | None = None
 
 HUB_SEEDS = [
-    ("HUB-01", "Metro Station", "Ga Metro ĐHQG", 20),
-    ("HUB-02", "Dormitory Zone", "Khu ký túc xá", 20),
-    ("HUB-03", "HCMUT Campus", "Khuôn viên Bách Khoa", 20),
-    ("HUB-04", "UIT Campus", "Khuôn viên UIT", 20),
-    ("HUB-05", "Central Service Area", "Khu dịch vụ trung tâm", 20),
+    ("HUB-01", "Trạm Ga Metro ĐHQG", "Ga Metro ĐHQG", 20),
+    ("HUB-02", "Trạm KTX Khu A", "Khu ký túc xá", 20),
+    ("HUB-03", "Trạm ĐH Bách Khoa (CS2)", "Khuôn viên Bách Khoa", 20),
+    ("HUB-04", "Trạm ĐH Công nghệ Thông tin (UIT)", "Khuôn viên UIT", 20),
+    ("HUB-05", "Trạm KTX Khu B", "Khu dịch vụ trung tâm", 20),
 ]
 
 

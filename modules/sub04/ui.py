@@ -11,6 +11,7 @@ import streamlit as st
 
 from modules.sub04 import service
 from shared.enums import ROLE_OPERATOR
+from shared.labels import charging_point_label
 
 _FULL = (
     {"width": "stretch"}
@@ -108,7 +109,7 @@ _S4_CSS = """
   background:#f8fafc !important;color:#374151 !important;border-left:1px solid #e5e7eb !important
 }
 
-/* Unified pill Hub selector ("Trạm Hub: Metro Station v") */
+/* Unified pill Hub selector */
 [data-testid="stMain"] .st-key-sub04_root .st-key-s4_hub_picker{
   box-sizing:border-box !important;width:max-content !important;max-width:100% !important;
   margin-left:auto !important;background:#ffffff !important;
@@ -294,6 +295,16 @@ def _display_time(value, with_date=False):
         return "-"
 
 
+def _format_battery(value) -> str:
+    if isinstance(value, bool):
+        return "—"
+    try:
+        battery = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return "—"
+    return f"{battery:g}%" if 0 <= battery <= 100 else "—"
+
+
 def _pick_time(*values):
     for value in values:
         formatted = _display_time(value, True)
@@ -303,11 +314,6 @@ def _pick_time(*values):
         "sub04_seed_time",
         datetime.now().strftime("%d/%m/%Y • %H:%M:%S"),
     )
-
-
-def _point_label(point_id):
-    digits = "".join(char for char in str(point_id or "") if char.isdigit())
-    return f"Trụ #{int(digits):02d}" if digits else str(point_id or "-")
 
 
 def _hub_label(hub):
@@ -397,17 +403,20 @@ def _monitor_window(state, hub_id, capacity_kw):
         used_col.metric("Công suất đang dùng", f"{used:g} kW")
         peak_col.metric("Đỉnh công suất đã phân bổ", f"{peak:g} kW")
         st.caption(f"Yêu cầu đang chờ tại Hub: {len(service.get_pending_charging_requests(state, hub_id))}")
-        st.dataframe(slots, hide_index=True)
+        st.dataframe(
+            [{**slot, "Trụ sạc": charging_point_label(slot["Trụ sạc"])} for slot in slots],
+            hide_index=True,
+        )
 
 
 def _resources(state, hub_id):
     data = service.get_charging_resources(state, hub_id)
     points = data["points"]
     total = len(points)
-    available = sum(point["status"] == "AVAILABLE" and point.get("effective_validity", "VALID") == "VALID" for point in points)
+    available = sum(point["status"] == "AVAILABLE" and not point["unusable"] for point in points)
     in_use = sum(point["status"] == "IN_USE" for point in points)
     reserved = sum(point["status"] == "RESERVED" for point in points)
-    unavailable = sum(point["status"] == "UNAVAILABLE" or point.get("effective_validity", "VALID") != "VALID" for point in points)
+    unavailable = sum(point["unusable"] for point in points)
     near = total > 0 and available / total <= 0.2
 
     k1, k2, k3 = st.columns(3)
@@ -426,7 +435,7 @@ def _resources(state, hub_id):
         '<div class="s4-kpi-top"><span class="s4-kpi-label">Đang cắm sạc (IN_USE)</span>'
         '<span class="s4-dot" style="background:#2563eb"></span></div>'
         f'<div class="s4-kpi-val"><span class="s4-kpi-num">{in_use}</span>'
-        '<span class="s4-kpi-sub">phiên</span></div></div>',
+        '<span class="s4-kpi-sub">cổng</span></div></div>',
         unsafe_allow_html=True,
     )
     k3.markdown(
@@ -435,7 +444,7 @@ def _resources(state, hub_id):
         '<div class="s4-kpi-val" style="gap:10px">'
         f'<span style="color:#2563eb;font-size:1.35rem;font-weight:700">{reserved} Lịch Hẹn</span>'
         '<span style="color:#d1d5db">|</span>'
-        f'<span style="color:#e11d48;font-size:1.35rem;font-weight:700">{unavailable} Hỏng</span>'
+        f'<span style="color:#e11d48;font-size:1.35rem;font-weight:700">{unavailable} Không khả dụng</span>'
         "</div></div>",
         unsafe_allow_html=True,
     )
@@ -450,7 +459,7 @@ def _resources(state, hub_id):
             '<span class="s4-legend-item"><span class="s4-dot" style="background:#789c28"></span>AVAILABLE (Trống)</span>'
             '<span class="s4-legend-item"><span class="s4-dot" style="background:#2563eb"></span>IN_USE (Đang sạc)</span>'
             '<span class="s4-legend-item"><span class="s4-dot" style="background:#f59e0b"></span>RESERVED (Đã hẹn)</span>'
-            '<span class="s4-legend-item"><span class="s4-dot" style="background:#e11d48"></span>UNAVAILABLE (Sự cố)</span>'
+            '<span class="s4-legend-item"><span class="s4-dot" style="background:#e11d48"></span>UNAVAILABLE (Không khả dụng)</span>'
             "</div></div>",
             unsafe_allow_html=True,
         )
@@ -458,11 +467,11 @@ def _resources(state, hub_id):
         html = [f'<div class="s4-points" style="--s4-pt-cols:{cols_count}">']
         for point in points:
             eff_val = point.get("effective_validity", "VALID")
-            status = "UNAVAILABLE" if eff_val != "VALID" else point.get("status", "UNAVAILABLE")
+            status = "UNAVAILABLE" if point["unusable"] else point["status"]
             code, _, tone = POINT_LABELS.get(status, (status, status, "red"))
             if eff_val != "VALID":
                 code = eff_val
-            label = _point_label(point.get("charging_point_id"))
+            label = charging_point_label(point.get("charging_point_id"))
             html.append(
                 f'<div class="s4-point {tone}"><span>{escape(label.upper())}</span>'
                 f'<span class="s4-status {tone}">{escape(code)}</span></div>'
@@ -481,18 +490,7 @@ def _resources(state, hub_id):
             for s in schedules
             if s.get("status") in ("PROPOSED", "CONFIRMED", "IN_USE")
         }
-        scheduled_vids = {
-            request_map.get(s.get("request_id"), {}).get("vehicle_id")
-            for s in schedules
-            if s.get("status") in ("PROPOSED", "CONFIRMED", "IN_USE")
-        }
-        free_charging_vehicles = [
-            v
-            for v in state.get("vehicles", [])
-            if v.get("hub_id") == hub_id
-            and v.get("status") == "CHARGING"
-            and v.get("vehicle_id") not in scheduled_vids
-        ]
+        active_point_ids = {s["charging_point_id"] for s in schedules if s["status"] == "IN_USE"}
         incidents_by_res = {
             inc.get("resource_id"): inc
             for inc in state.get("incidents", [])
@@ -508,12 +506,13 @@ def _resources(state, hub_id):
         for point in points:
             pid = point.get("charging_point_id")
             pstatus = point.get("status")
+            if pstatus == "IN_USE":
+                if pid not in active_point_ids:
+                    rows.append({"kind": "point_in_use", "point": point})
+                continue
             if pid in scheduled_point_ids:
                 continue
-            if pstatus == "IN_USE":
-                veh = free_charging_vehicles.pop(0) if free_charging_vehicles else None
-                rows.append({"kind": "point_in_use", "point": point, "vehicle": veh})
-            elif pstatus == "RESERVED":
+            if pstatus == "RESERVED":
                 rows.append({"kind": "point_reserved", "point": point})
             elif pstatus == "UNAVAILABLE":
                 rows.append({"kind": "broken_point", "point": point})
@@ -543,7 +542,7 @@ def _resources(state, hub_id):
                     with st.container(key=f"s4_row_bad_{pid}"):
                         r = _cols(widths, vertical_alignment="center")
                         r[0].markdown(f'<div class="s4-cell" style="color:#be123c">{escape(time_txt)}</div>', unsafe_allow_html=True)
-                        r[1].markdown(f'<div class="s4-cell" style="color:#be123c;font-weight:600">{escape(_point_label(pid))}</div>', unsafe_allow_html=True)
+                        r[1].markdown(f'<div class="s4-cell" style="color:#be123c;font-weight:600">{escape(charging_point_label(pid))}</div>', unsafe_allow_html=True)
                         r[2].markdown('<div class="s4-cell"></div>', unsafe_allow_html=True)
                         r[3].markdown('<div class="s4-cell"></div>', unsafe_allow_html=True)
                         r[4].markdown(f'<div class="s4-cell">{_pill("UNAVAILABLE", "red")}</div>', unsafe_allow_html=True)
@@ -557,25 +556,15 @@ def _resources(state, hub_id):
                 elif kind in ("point_in_use", "point_reserved"):
                     pt = item["point"]
                     pid = pt["charging_point_id"]
-                    pstatus = pt.get("status", "IN_USE")
-                    veh = item.get("vehicle")
-                    bat = veh.get("battery_level") if veh else None
-                    veh_txt = _vehicle_label(veh) if veh else ""
-                    pt_time = _pick_time(
-                        pt.get("updated_at"),
-                        pt.get("created_at"),
-                        veh.get("updated_at") if veh else None,
-                        hub_updated,
-                    )
+                    pstatus = pt["status"]
+                    record_note = "Chưa có bản ghi phiên sạc" if pstatus == "IN_USE" else "—"
+                    pt_time = _display_time(pt.get("data_updated_at") or pt.get("updated_at"), with_date=True)
                     with st.container(key=f"s4_row_ok_pt_{pid}"):
                         r = _cols(widths, vertical_alignment="center")
                         r[0].markdown(f'<div class="s4-cell-muted">{escape(pt_time)}</div>', unsafe_allow_html=True)
-                        r[1].markdown(f'<div class="s4-cell s4-strong">{escape(_point_label(pid))}</div>', unsafe_allow_html=True)
-                        r[2].markdown(f'<div class="s4-cell s4-strong">{escape(veh_txt)}</div>', unsafe_allow_html=True)
-                        r[3].markdown(
-                            f'<div class="s4-cell s4-strong">{f"{bat:g}%" if bat is not None else ""}</div>',
-                            unsafe_allow_html=True,
-                        )
+                        r[1].markdown(f'<div class="s4-cell s4-strong">{escape(charging_point_label(pid))}</div>', unsafe_allow_html=True)
+                        r[2].markdown(f'<div class="s4-cell-muted">{record_note}</div>', unsafe_allow_html=True)
+                        r[3].markdown('<div class="s4-cell-muted">—</div>', unsafe_allow_html=True)
                         r[4].markdown(f'<div class="s4-cell">{_pill(pstatus, "blue" if pstatus == "IN_USE" else "amber")}</div>', unsafe_allow_html=True)
                         if pstatus == "RESERVED":
                             _open_schedule_button(r[5], f"sub04_view_pt_{pid}")
@@ -605,10 +594,10 @@ def _resources(state, hub_id):
                     with st.container(key=row_cls_key):
                         r = _cols(widths, vertical_alignment="center")
                         r[0].markdown(f'<div class="s4-cell-muted">{escape(sc_time)}</div>', unsafe_allow_html=True)
-                        r[1].markdown(f'<div class="s4-cell s4-strong">{escape(_point_label(sc.get("charging_point_id")))}</div>', unsafe_allow_html=True)
+                        r[1].markdown(f'<div class="s4-cell s4-strong">{escape(charging_point_label(sc.get("charging_point_id")))}</div>', unsafe_allow_html=True)
                         r[2].markdown(f'<div class="s4-cell s4-strong">{escape(vehicle_text)}</div>', unsafe_allow_html=True)
                         r[3].markdown(
-                            f'<div class="s4-cell s4-strong">{f"{bat:g}%" if bat is not None else ""}</div>',
+                            f'<div class="s4-cell s4-strong">{_format_battery(bat)}</div>',
                             unsafe_allow_html=True,
                         )
                         if needs_resched:
@@ -624,10 +613,15 @@ def _resources(state, hub_id):
                                 key=f"sub04_act_resched_{sid}",
                                 on_click=_nav_to,
                                 args=("Lập lịch sạc",),
+                                kwargs={"sub04_focused_schedule": sid},
                             )
                         elif status == "PROPOSED":
-                            if r[5].button("Xác nhận", key=f"sub04_confirm_res_{sid}"):
-                                _run_action(service.confirm_charging_schedule, state, sid)
+                            r[5].button(
+                                "Xem đề xuất →",
+                                key=f"sub04_view_proposal_{sid}",
+                                on_click=_nav_to,
+                                args=("Lập lịch sạc",),
+                            )
                         elif status == "CONFIRMED":
                             _open_schedule_button(r[5], f"sub04_view_sc_{sid}", sid)
                         elif status == "IN_USE":
@@ -651,14 +645,19 @@ def _resources(state, hub_id):
                 schedule_ids = [schedule["schedule_id"] for schedule in active]
                 selected_id = st.selectbox("Phiên sạc", schedule_ids, key="sub04_resource_active")
                 selected = next(item for item in active if item["schedule_id"] == selected_id)
+                blocked = selected["needs_reschedule"]
+                if blocked:
+                    action = "Ngắt an toàn" if selected["status"] == "IN_USE" else "Đổi trụ"
+                    st.warning(f"Trụ bị khóa hoặc dữ liệu chưa hợp lệ. Chọn {action} để xử lý.")
                 progress = st.number_input(
                     "Tiến độ (%)",
                     min_value=int(selected["progress"]),
                     max_value=100,
                     value=int(selected["progress"]),
                     key=f"sub04_resource_progress_{selected_id}",
+                    disabled=blocked,
                 )
-                if st.button("Cập nhật phiên sạc", type="primary", key="sub04_resource_update"):
+                if st.button("Cập nhật phiên sạc", type="primary", key="sub04_resource_update", disabled=blocked):
                     _run_action(service.update_charging_progress, state, selected_id, progress)
 
 
@@ -669,6 +668,10 @@ def _priority(state, hub_id):
     threshold = service.PRIORITY_BATTERY_THRESHOLD
     high = sum(float(item["current_battery"]) < threshold for item in ranked)
     normal = len(ranked) - high
+    proposed_requests = {
+        schedule["request_id"] for schedule in state["charging_schedules"]
+        if schedule["hub_id"] == hub_id and schedule["status"] == "PROPOSED"
+    }
     _show_kpis(
         [
             ("Tổng yêu cầu chờ", len(ranked) + len(incomplete), "yêu cầu", "#6b7280", "#111827"),
@@ -728,7 +731,7 @@ def _priority(state, hub_id):
                     f'<div class="s4-sub">{kind}</div>',
                     unsafe_allow_html=True,
                 )
-                row[2].markdown(f'<div class="s4-cell" style="color:{bat_color};font-weight:600">{battery:g}%</div>', unsafe_allow_html=True)
+                row[2].markdown(f'<div class="s4-cell" style="color:{bat_color};font-weight:600">{_format_battery(battery)}</div>', unsafe_allow_html=True)
                 row[3].markdown(
                     f'<div class="s4-cell" style="font-weight:600">{escape(dep_str)}</div>'
                     if dep_str
@@ -737,8 +740,14 @@ def _priority(state, hub_id):
                 )
                 row[4].markdown(f'<div class="s4-cell">{escape(_display_time(created))}</div>', unsafe_allow_html=True)
                 row[5].markdown(f'<div class="s4-cell" style="color:{crit_color};font-weight:600">{escape(criteria)}</div>', unsafe_allow_html=True)
-                if row[6].button("Xếp lịch", key=f"sub04_priority_{request['request_id']}"):
-                    _run_action(service.propose_charging_schedule, state, request["request_id"])
+                request_id = request["request_id"]
+                if request_id in proposed_requests:
+                    row[6].button(
+                        "Xem đề xuất →", key=f"sub04_priority_{request_id}",
+                        on_click=_nav_to, args=("Lập lịch sạc",),
+                    )
+                elif row[6].button("Tạo đề xuất →", key=f"sub04_priority_{request_id}"):
+                    _run_action(service.propose_charging_schedule, state, request_id, next_page="Lập lịch sạc")
             if rank < len(ranked):
                 st.markdown('<hr class="s4-sep">', unsafe_allow_html=True)
 
@@ -750,7 +759,7 @@ def _priority(state, hub_id):
                 row[0].markdown('<span class="s4-rank warn">--</span>', unsafe_allow_html=True)
                 row[1].markdown(f'<div class="s4-cell s4-strong">{escape(str(vid))}</div>', unsafe_allow_html=True)
                 row[2].markdown(
-                    f'<div class="s4-cell">{f"{bat:g}%" if bat is not None else "?"}</div>',
+                    f'<div class="s4-cell">{_format_battery(bat)}</div>',
                     unsafe_allow_html=True,
                 )
                 row[3].markdown(f'<div class="s4-cell-muted">{escape(str(item.get("departure_time") or "--"))}</div>', unsafe_allow_html=True)
@@ -793,7 +802,7 @@ def _review_plan(state, hub_id, ranked):
             return
         if plan["drafts"]:
             st.dataframe([
-                {"Yêu cầu": row["request_id"], "Trụ": row["charging_point_id"],
+                {"Yêu cầu": row["request_id"], "Trụ": charging_point_label(row["charging_point_id"]),
                  "Từ": _display_time(row["start_time"], with_date=True),
                  "Đến": _display_time(row["end_time"], with_date=True), "kW": row["power_kw"]}
                 for row in plan["drafts"]
@@ -822,7 +831,7 @@ def _confirmed_appointments(state, schedules):
             sid = row["schedule_id"]
             details, action = st.columns([4, 1])
             details.write(
-                f"**{sid}** · {row['vehicle_label']} · {_point_label(row['charging_point_id'])} · "
+                f"**{sid}** · {row['vehicle_label']} · {charging_point_label(row['charging_point_id'])} · "
                 f"{_display_time(row['start_time'], with_date=True)} – {_display_time(row['end_time'], with_date=True)}"
             )
             can_cancel = datetime.fromisoformat(row["start_time"]).astimezone() > datetime.now().astimezone()
@@ -837,7 +846,7 @@ def _scheduling(state, hub_id):
     schedules_by_request = {schedule.get("request_id"): schedule for schedule in schedules}
     points = data["points"]
     confirmed = sum(schedule.get("status") in service.ACTIVE for schedule in schedules)
-    rejected = 0
+    unallocated = 0
     candidate_rows = []
     for request in ranked:
         schedule = schedules_by_request.get(request["request_id"])
@@ -850,16 +859,16 @@ def _scheduling(state, hub_id):
                 preview = service.preview_charging_schedule(state, request["request_id"])
             except ValueError as error:
                 reason = str(error)
-                rejected += 1
+                unallocated += 1
         candidate_rows.append((request, schedule, preview, reason))
 
-    avail_pts = sum(p["status"] == "AVAILABLE" and p.get("effective_validity", "VALID") == "VALID" for p in points)
+    avail_pts = sum(p["status"] == "AVAILABLE" and not p["unusable"] for p in points)
     _show_kpis(
         [
             ("Yêu cầu chờ xử lý", len(ranked) + len(incomplete), "yêu cầu", "#6b7280", "#111827"),
             ("Candidate Pool", avail_pts, f"/ {len(points)} cổng", "#2563eb", "#2563eb"),
             ("Phân bổ thành công", confirmed, "", "#789c28", "#658520"),
-            ("Từ chối", rejected + len(incomplete), "", "#e11d48", "#e11d48"),
+            ("Chưa phân bổ", unallocated + len(incomplete), "", "#e11d48", "#e11d48"),
         ]
     )
 
@@ -877,11 +886,11 @@ def _scheduling(state, hub_id):
             )
             for sc in affected_schedules:
                 sid = sc["schedule_id"]
-                cur_pt = _point_label(sc.get("charging_point_id"))
+                cur_pt = charging_point_label(sc.get("charging_point_id"))
                 rep_id = sc.get("replacement")
                 with st.container(key=f"s4_row_bad_aff_{sid}"):
                     c_info, c_find, c_ok = _cols([3.4, 1.3, 1.5], vertical_alignment="center")
-                    rep_note = f" → Đề xuất đổi sang **{_point_label(rep_id)}**" if rep_id else " (Lịch cũ vẫn đang được bảo toàn)"
+                    rep_note = f" → Đề xuất đổi sang **{charging_point_label(rep_id)}**" if rep_id else " (Lịch cũ vẫn đang được bảo toàn)"
                     c_info.markdown(
                         f"**{escape(sid)}** · {escape(str(sc.get('vehicle_label', '-')))} · "
                         f"Đang gắn {escape(cur_pt)} (trụ bị khóa hoặc dữ liệu không hợp lệ){rep_note}"
@@ -889,7 +898,7 @@ def _scheduling(state, hub_id):
                     if c_find.button("Tìm trụ thay thế", key=f"sub04_act_findrep_{sid}", **_FULL):
                         _run_action(service.replace_charging_point, state, sid, False)
                     if rep_id and c_ok.button(
-                        f"Xác nhận sang {_point_label(rep_id)}",
+                        f"Xác nhận sang {charging_point_label(rep_id)}",
                         key=f"sub04_confirm_rep_{sid}",
                         **_FULL,
                     ):
@@ -914,7 +923,7 @@ def _scheduling(state, hub_id):
                 vehicle = request.get("vehicle_id") or request.get("license_plate") or request.get("request_id", "-")
                 kind = "Xe dùng chung" if request.get("vehicle_id") else "Xe điện cá nhân"
                 if preview:
-                    point_label = _point_label(preview.get("charging_point_id"))
+                    point_label = charging_point_label(preview.get("charging_point_id"))
                     time_range = f"{_display_time(preview.get('start_time'))[:5]} - {_display_time(preview.get('end_time'))[:5]}"
                 else:
                     point_label, time_range = "Không có", "-"
@@ -938,7 +947,7 @@ def _scheduling(state, hub_id):
                         unsafe_allow_html=True,
                     )
                     if is_bad:
-                        r[4].markdown(f'<div class="s4-cell">{_pill("Từ chối", "red")}</div>', unsafe_allow_html=True)
+                        r[4].markdown(f'<div class="s4-cell">{_pill("Chưa phân bổ", "red")}</div>', unsafe_allow_html=True)
                         r[5].markdown(f'<div class="s4-cell" style="color:#be123c;font-weight:600">{escape(reason)}</div>', unsafe_allow_html=True)
                     elif schedule and schedule.get("status") == "PROPOSED":
                         r[4].markdown(f'<div class="s4-cell">{_pill("Đề xuất", "amber")}</div>', unsafe_allow_html=True)
@@ -969,29 +978,23 @@ def _scheduling(state, hub_id):
                     r[4].markdown(f'<div class="s4-cell">{_pill("Chờ xác minh", "amber")}</div>', unsafe_allow_html=True)
                     r[5].markdown(f'<div class="s4-cell" style="color:#b45309;font-weight:600">{escape(str(item.get("reason", "-")))}</div>', unsafe_allow_html=True)
 
-    active_schedules = [schedule for schedule in schedules if schedule.get("status") in service.ACTIVE]
-    if active_schedules:
+    if any(schedule["status"] in service.ACTIVE for schedule in schedules):
         with st.expander("Cập nhật tiến độ phiên sạc"):
-            selected_id = st.selectbox("Phiên sạc", [s["schedule_id"] for s in active_schedules], key="sub04_progress_schedule")
-            selected = next(s for s in active_schedules if s["schedule_id"] == selected_id)
-            progress = st.number_input(
-                "Tiến độ (%)",
-                min_value=int(selected["progress"]),
-                max_value=100,
-                value=int(selected["progress"]),
-                key=f"sub04_progress_{selected_id}",
+            st.button(
+                "Mở giám sát phiên sạc →", key="sub04_go_resources",
+                on_click=_nav_to, args=("Giám sát tài nguyên sạc",),
             )
-            if st.button("Cập nhật tiến độ", type="primary", key="sub04_update_progress"):
-                _run_action(service.update_charging_progress, state, selected_id, progress)
 
 
-def _run_action(function, state, *args):
+def _run_action(function, state, *args, next_page=None):
     try:
         result = function(state, *args)
         if isinstance(result, tuple) and result and result[0] is False:
             st.error(result[1])
             return
         st.session_state["sub04_notice"] = result[1] if isinstance(result, tuple) else "Đã cập nhật thành công."
+        if next_page:
+            _nav_to(next_page)
         st.rerun()
     except ValueError as error:
         st.error(str(error))

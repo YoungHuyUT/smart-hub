@@ -305,7 +305,9 @@ def _format_value(value, unit):
     return f"{value} {unit}".strip()
 
 
-def _go_operator_page(label, hub_id=None):
+def _go_operator_page(label, hub_id=None, source_hub_id=None):
+    if source_hub_id:
+        st.session_state["sub05_src"] = source_hub_id
     if hub_id:
         st.session_state["sub04_selected_hub"] = hub_id
         st.session_state["sub05_tgt"] = hub_id
@@ -708,7 +710,7 @@ def _render_result(result, hubs):
                                 type="primary",
                                 key=f"sub06_rec_go_{index}",
                                 on_click=_go_operator_page,
-                                args=(page_label, result.get("hub_id")),
+                                args=(page_label, result.get("hub_id"), recommendation.get("source_hub_id")),
                                 **_FULL,
                             )
             elif result.get("infeasibility_reason"):

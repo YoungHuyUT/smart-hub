@@ -355,6 +355,17 @@ class FullSubmissionSuiteTests(unittest.TestCase):
         self.assertEqual(r_infeasible["recommendations"], [])
         self.assertIsNotNone(r_infeasible["infeasibility_reason"])
 
+    def test_sub06_does_not_recommend_vehicles_held_for_reservations(self) -> None:
+        for index in range(3):
+            sub01.create_reservation(self.state, f"STU-{index + 10:03d}", "HUB-03")
+        before = deepcopy(self.state)
+        parameters = {"base_demand": 6, "increase_percent": 100}
+        snapshot = sub06.get_network_snapshot(self.state, "HUB-01")
+        result = sub06.run_simulation("metro_demand_surge", parameters, snapshot)
+        self.assertEqual(sub05.get_transferable_vehicles("HUB-03")["max_transferable"], 5)
+        self.assertFalse(result["recommendations"])
+        self.assertEqual(self.state, before)
+
     def test_sub06_recommendations_require_enough_source_capacity(self) -> None:
         state = reset_state()
         metro_snapshot = sub06.get_network_snapshot(state, "HUB-01")

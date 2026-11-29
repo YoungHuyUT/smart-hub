@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import logging
+from math import ceil
 from typing import Any
 
 from shared import enums
+from shared.labels import charging_point_label
 from shared.state import (
     atomic,
     available_vehicle,
@@ -14,6 +16,7 @@ from shared.state import (
     get_state,
     hub_connection_validity,
     hub_validity,
+    incoming_spaces,
     point_validity,
     record_audit_log,
 )
@@ -82,6 +85,7 @@ def _metric(free: int, total: int, reliable: bool = True) -> dict[str, Any]:
         "free": free,
         "total": total,
         "pct": pct,
+        "reliable": reliable,
         "near": reliable and total > 0 and (free / total) <= NEAR_CAPACITY_FREE_RATIO,
     }
 
@@ -111,11 +115,6 @@ def get_audit_logs(limit: int = 40) -> list[dict[str, Any]]:
     return list(reversed(logs[-limit:]))
 
 
-def _point_label(point_id: str) -> str:
-    digits = "".join(ch for ch in point_id if ch.isdigit())
-    return f"Trụ #{int(digits):02d}" if digits else point_id
-
-
 # ---------------------------------------------------------------------------
 # Dispatch order helpers
 # ---------------------------------------------------------------------------
@@ -138,12 +137,41 @@ def eta_minutes_left(order: dict[str, Any]) -> int:
     eta = _parse(order.get("eta"))
     if eta is None:
         return 0
-    return max(0, int((eta - _now_dt()).total_seconds() // 60))
+    return max(0, ceil((eta - _now_dt()).total_seconds() / 60))
 
 
 # ---------------------------------------------------------------------------
 # UC-11 Monitor Mobility Hub Network / UC-12 Near Capacity
 # ---------------------------------------------------------------------------
+
+def _dispatch_order_problem(order):
+    if discrepancy := order.get("arrival_reconciliation"):
+        return discrepancy["reason"]
+    return _validate_dispatch(
+        order["source_hub_id"], order["target_hub_id"], order["vehicle_ids"],
+        exclude_order_id=order["order_id"],
+    )
+
+
+def _incoming_vehicle_counts(state):
+    counts = {}
+    for order in state["dispatch_orders"]:
+        status = order["status"]
+        if status not in (DISPATCH_PREPARING, DISPATCH_TRANSITING):
+            continue
+        target_counts = counts.setdefault(order["target_hub_id"], {})
+        category = "needs_review" if _dispatch_order_problem(order) else status
+        target_counts[category] = target_counts.get(category, 0) + len(order["vehicle_ids"])
+    return counts
+
+
+def _vehicles_needed(available: int, total: int) -> int:
+    """Each arrival increases both the available fleet and its total size."""
+    if not total:
+        return 0
+    free_percent = round(100 * NEAR_CAPACITY_FREE_RATIO)
+    return max(0, (total * free_percent - available * 100) // (100 - free_percent) + 1)
+
 
 def _hub_rows() -> list[dict[str, Any]]:
     state = get_state()
@@ -151,6 +179,7 @@ def _hub_rows() -> list[dict[str, Any]]:
 
     student_hubs = {hub["hub_id"]: hub for hub in get_hub_list(state)}
     in_transit = _transit_vehicle_ids()
+    incoming = _incoming_vehicle_counts(state)
     now = _now_dt()
     rows: list[dict[str, Any]] = []
     for hub in state["hubs"]:
@@ -170,10 +199,26 @@ def _hub_rows() -> list[dict[str, Any]]:
         pool = sum(v["vehicle_id"] not in in_transit for v in healthy_avail)
         held = max(0, min(int(hub.get("reserved_slot_count", 0)), pool))
 
-        validity = hub_validity(state, hub, now)
+        validity = hub_connection_validity(hub, now)
         reliable = validity == "VALID"
+        charging_validity = hub_validity(state, hub, now)
+        total_vehicles = student_hub["total_vehicle_count"]
+        incoming_by_status = incoming.get(hid, {})
+        preparing = incoming_by_status.get(DISPATCH_PREPARING, 0)
+        on_the_way = incoming_by_status.get(DISPATCH_TRANSITING, 0)
+        needs_review = incoming_by_status.get("needs_review", 0)
+        shortage = _vehicles_needed(available, total_vehicles) if reliable else 0
+        uncovered = max(0, shortage - preparing - on_the_way)
         metrics = {
-            "vehicles": _metric(available, student_hub["total_vehicle_count"], reliable=reliable),
+            "vehicles": {
+                **_metric(available, total_vehicles, reliable=reliable),
+                "shortage": shortage,
+                "uncovered": uncovered,
+                "unassigned": max(0, uncovered - needs_review),
+                "needs_review": needs_review,
+                "preparing": preparing,
+                "on_the_way": on_the_way,
+            },
             "parking": _metric(
                 student_hub["available_parking_space_count"],
                 student_hub["total_parking_space_count"],
@@ -182,7 +227,7 @@ def _hub_rows() -> list[dict[str, Any]]:
             "charging": _metric(
                 student_hub["available_charging_point_count"],
                 student_hub["total_charging_point_count"],
-                reliable=reliable,
+                reliable=charging_validity == "VALID",
             ),
         }
         flags = [key for key, m in metrics.items() if m["near"]]
@@ -201,6 +246,7 @@ def _hub_rows() -> list[dict[str, Any]]:
                 "near": bool(flags),
                 "stale": not reliable,
                 "data_validity": validity,
+                "charging_validity": charging_validity,
                 "data_updated_at": hub.get("data_updated_at"),
                 "counts": {
                     "total": len(vehicles),
@@ -216,12 +262,33 @@ def _hub_rows() -> list[dict[str, Any]]:
     return rows
 
 
-def _capacity_detail(row: dict[str, Any]) -> str:
+def _incoming_vehicle_note(vehicles):
     parts = []
-    for flag in row["near_flags"]:
+    if vehicles["preparing"]:
+        parts.append(f"{vehicles['preparing']} xe chờ xuất")
+    if vehicles["on_the_way"]:
+        parts.append(f"{vehicles['on_the_way']} xe đang đến")
+    if vehicles["needs_review"]:
+        parts.append(f"{vehicles['needs_review']} xe trong lệnh cần đối soát")
+    return ", ".join(parts)
+
+
+def _capacity_detail(row: dict[str, Any], flags) -> str:
+    parts = []
+    for flag in flags:
         m = row[flag]
         if flag == "vehicles":
-            parts.append(f"sắp hết xe (còn {m['free']}/{m['total']} xe khả dụng, {m['pct']}%)")
+            detail = f"còn {m['free']}/{m['total']} xe khả dụng ({m['pct']}%)"
+            incoming = _incoming_vehicle_note(m)
+            if incoming:
+                detail += f" · {incoming}"
+            if m["unassigned"]:
+                detail += f" · cần bổ sung thêm {m['unassigned']} xe"
+            elif m["uncovered"]:
+                detail += " · kiểm tra lệnh đã có"
+            else:
+                detail += " · đủ xe bổ sung theo các lệnh đã có"
+            parts.append(detail)
         elif flag == "parking":
             parts.append(f"sắp hết chỗ đỗ (còn {m['free']}/{m['total']} trống, {m['pct']}%)")
         else:
@@ -238,7 +305,7 @@ def get_network_dashboard() -> dict[str, Any]:
         key: sum(r["counts"][key] for r in rows)
         for key in ("total", "free", "in_use", "charging", "unavailable", "held", "transiting")
     }
-    incidents = get_incident_views()
+    incidents = get_incident_views(hubs={row["hub_id"]: row for row in rows})
     alerts: list[dict[str, Any]] = []
     active_alert_keys: set[str] = set()
     logged_keys: set[str] = state.setdefault("_logged_capacity_alerts", set())
@@ -256,25 +323,39 @@ def get_network_dashboard() -> dict[str, Any]:
                 }
             )
         elif r["near"]:
-            detail = _capacity_detail(r)
-            alert_key = f"{r['hub_id']}:{','.join(r['near_flags'])}"
-            active_alert_keys.add(alert_key)
-            if alert_key not in logged_keys:
-                logged_keys.add(alert_key)
-                record_audit_log(
-                    state,
-                    "SYSTEM",
-                    "NEAR_CAPACITY_ALERT",
-                    f"{r['name']} {detail}",
-                    r["hub_id"],
-                )
+            for flag in r["near_flags"]:
+                alert_key = f"{r['hub_id']}:{flag}"
+                active_alert_keys.add(alert_key)
+                if alert_key not in logged_keys:
+                    logged_keys.add(alert_key)
+                    record_audit_log(
+                        state, "SYSTEM", "NEAR_CAPACITY_ALERT",
+                        f"{r['name']} {_capacity_detail(r, [flag])}", r["hub_id"],
+                    )
+            action = "hub"
+            if "vehicles" in r["near_flags"]:
+                vehicles = r["vehicles"]
+                if vehicles["unassigned"]:
+                    action = "dispatch"
+                else:
+                    action = "review_dispatch" if vehicles["uncovered"] else "track_dispatch"
             alerts.append(
                 {
                     "kind": "capacity",
                     "hub_id": r["hub_id"],
                     "hub_name": r["name"],
-                    "detail": detail,
-                    "action": "dispatch",
+                    "detail": _capacity_detail(r, r["near_flags"]),
+                    "action": action,
+                }
+            )
+        if not r["stale"] and not r["charging"]["reliable"]:
+            alerts.append(
+                {
+                    "kind": "stale",
+                    "hub_id": r["hub_id"],
+                    "hub_name": r["name"],
+                    "detail": "có dữ liệu trụ sạc chưa đáng tin cậy. Kiểm tra tại Giám sát tài nguyên sạc.",
+                    "action": "charging",
                 }
             )
     # Remove resolved alert keys so re-crossing threshold logs cleanly
@@ -315,7 +396,7 @@ def identify_near_capacity_hubs(threshold: float | None = None) -> list[dict[str
         flags = [
             key
             for key in ("vehicles", "parking", "charging")
-            if r[key]["total"] > 0 and r[key]["free"] / r[key]["total"] <= threshold
+            if r[key]["reliable"] and r[key]["total"] > 0 and r[key]["free"] / r[key]["total"] <= threshold
         ]
         if flags:
             result.append({"hub_id": r["hub_id"], "name": r["name"], "resources": flags})
@@ -325,7 +406,8 @@ def identify_near_capacity_hubs(threshold: float | None = None) -> list[dict[str
 @atomic
 def get_hub_detail(hub_id: str) -> dict[str, Any] | None:
     """Everything the Hub detail screen needs, or None if the Hub is unknown."""
-    row = next((r for r in _hub_rows() if r["hub_id"] == hub_id), None)
+    hubs = {row["hub_id"]: row for row in _hub_rows()}
+    row = hubs.get(hub_id)
     if row is None:
         return None
     state = get_state()
@@ -356,7 +438,7 @@ def get_hub_detail(hub_id: str) -> dict[str, Any] | None:
                 "status": status,
                 "location": {
                     "AVAILABLE": stall or "Bãi xe Hub",
-                    "TRANSITING": "Chờ điều chuyển",
+                    "TRANSITING": "Đang điều chuyển" if v["status"] == enums.VEHICLE_TRANSITING else "Chờ xuất xe",
                     "CHARGING": "Khu vực sạc",
                     "IN_USE": "Đang di chuyển",
                     "UNAVAILABLE": "Khu bảo trì",
@@ -368,31 +450,36 @@ def get_hub_detail(hub_id: str) -> dict[str, Any] | None:
     points = [
         {
             "point_id": c["charging_point_id"],
-            "label": _point_label(c["charging_point_id"]),
+            "label": charging_point_label(c["charging_point_id"]),
             "power_kw": c.get("power_kw", 0),
             "status": (
                 point_validity(c)
                 if point_validity(c) != "VALID"
-                else ("UNAVAILABLE" if c.get("incident_blocked") else c["status"])
+                else ("UNAVAILABLE" if c.get("incident_blocked") or c.get("allocation_blocked") else c["status"])
             ),
         }
         for c in state["charging_points"]
         if c["hub_id"] == hub_id
     ]
     spaces_total = row["parking"]["total"]
-    occupied = spaces_total - row["parking"]["free"]
+    unavailable = spaces_total - row["parking"]["free"]
     return {
         "summary": row,
-        "parking_occupied_pct": round(occupied / spaces_total * 100) if spaces_total else 0,
+        "parking_occupied_pct": round(unavailable / spaces_total * 100) if spaces_total else 0,
         "vehicles": vehicles,
         "charging_points": points,
         "incoming_orders": [
-            {**o, "minutes_left": eta_minutes_left(o)}
+            {
+                **o,
+                "minutes_left": eta_minutes_left(o),
+                "dispatch_problem": _dispatch_order_problem(o),
+                "source_name": hubs.get(o["source_hub_id"], {}).get("name", o["source_hub_id"]),
+            }
             for o in get_dispatch_orders()
             if o["status"] in (DISPATCH_PREPARING, DISPATCH_TRANSITING)
             and o["target_hub_id"] == hub_id
         ],
-        "incidents": [i for i in get_incident_views() if i["hub_id"] == hub_id],
+        "incidents": [i for i in get_incident_views(hubs=hubs) if i["hub_id"] == hub_id],
     }
 
 
@@ -400,25 +487,29 @@ def get_hub_detail(hub_id: str) -> dict[str, Any] | None:
 # UC-13 Redistribute Vehicles
 # ---------------------------------------------------------------------------
 
-def get_receiving_capacity(hub_id: str) -> dict[str, int]:
-    """Free parking spaces of a Hub minus vehicles already on their way to it."""
+@atomic
+def get_receiving_capacity(hub_id: str, *, exclude_order_id: str | None = None) -> dict[str, int]:
+    """Distinguish bays available for new orders from bays held by existing orders."""
     state = get_state()
-    free = len(free_spaces(state, hub_id))
-    incoming = sum(
-        len(o["vehicle_ids"])
-        for o in state["dispatch_orders"]
-        if o["status"] in (DISPATCH_PREPARING, DISPATCH_TRANSITING) and o["target_hub_id"] == hub_id
-    )
-    legacy = sum(
-        len(o["vehicle_ids"])
-        for o in state["dispatch_orders"]
-        if o["target_hub_id"] == hub_id
-        and o["status"] in (DISPATCH_PREPARING, DISPATCH_TRANSITING)
-        and not o.get("space_ids")
+    free = len(free_spaces(state, hub_id, exclude_order_id))
+    active_orders = [
+        order for order in state["dispatch_orders"]
+        if order["target_hub_id"] == hub_id
+        and order["status"] in (DISPATCH_PREPARING, DISPATCH_TRANSITING)
+        and order["order_id"] != exclude_order_id
+    ]
+    legacy = sum(len(order["vehicle_ids"]) for order in active_orders if not order.get("space_ids"))
+    held_spaces = incoming_spaces(state, exclude_order_id)
+    held_and_usable = sum(
+        space["hub_id"] == hub_id
+        and space["status"] == enums.PARKING_AVAILABLE
+        and not space.get("incident_blocked")
+        and space["space_id"] in held_spaces
+        for space in state["parking_spaces"]
     )
     return {
-        "free_spaces": free + incoming - legacy,
-        "incoming": incoming,
+        "free_spaces": free + held_and_usable,
+        "incoming": sum(len(order["vehicle_ids"]) for order in active_orders),
         "can_receive": max(0, free - legacy),
     }
 
@@ -476,7 +567,6 @@ def _validate_dispatch(
     target_hub_id: str,
     vehicle_ids: list[str],
     exclude_order_id: str | None = None,
-    check_limits: bool = True,
 ) -> str | None:
     """Return an error message, or None when the dispatch is allowed."""
     state = get_state()
@@ -486,8 +576,11 @@ def _validate_dispatch(
         return "Không tìm thấy Hub nguồn."
     if target is None:
         return "Không tìm thấy Hub đích."
-    if any(hub_connection_validity(hub) == "DISCONNECTED" for hub in (source, target)):
+    connections = {hub_connection_validity(hub) for hub in (source, target)}
+    if "DISCONNECTED" in connections:
         return "Hub nguồn hoặc Hub đích đang mất kết nối. Hãy cập nhật trạng thái trước khi điều chuyển."
+    if connections != {"VALID"}:
+        return "Dữ liệu Hub nguồn hoặc Hub đích đã trễ. Vui lòng chờ dữ liệu mới trước khi điều chuyển."
     if source_hub_id == target_hub_id:
         return "Hub nguồn và Hub đích phải khác nhau."
     if not vehicle_ids:
@@ -515,39 +608,37 @@ def _validate_dispatch(
             problems.append(f"{vid} (đang trong lệnh điều chuyển khác)")
     if problems:
         return "Các xe sau không đủ điều kiện điều chuyển: " + ", ".join(problems) + "."
-    if not check_limits:
-        return None
-
-    pool = [
-        v
-        for v in state["vehicles"]
-        if v["hub_id"] == source_hub_id
-        and v["status"] == enums.VEHICLE_AVAILABLE
-        and not v.get("incident_blocked")
-        and v.get("battery_level", 0) >= MIN_OPERATING_BATTERY
-        and v["vehicle_id"] not in in_transit
-    ]
-    held = int(source.get("reserved_slot_count", 0))
-    movable = max(0, len(pool) - held)
-    if not arriving and len(vehicle_ids) > movable:
-        return (
-            f"Số xe khả dụng tại {source['name']} chỉ có thể xuất tối đa {movable} xe "
-            f"({held} xe đang được giữ cho các lượt đặt trước)."
+    if not arriving:
+        pool = sum(
+            v["hub_id"] == source_hub_id
+            and v["status"] == enums.VEHICLE_AVAILABLE
+            and not v.get("incident_blocked")
+            and v.get("battery_level", 0) >= MIN_OPERATING_BATTERY
+            and v["vehicle_id"] not in in_transit
+            for v in state["vehicles"]
         )
+        held = int(source.get("reserved_slot_count", 0))
+        movable = max(0, pool - held)
+        if len(vehicle_ids) > movable:
+            return (
+                f"Số xe khả dụng tại {source['name']} chỉ có thể xuất tối đa {movable} xe "
+                f"({held} xe đang được giữ cho các lượt đặt trước)."
+            )
 
-    cap = get_receiving_capacity(target_hub_id)
-    if order and order["target_hub_id"] == target_hub_id:
-        cap["can_receive"] = max(
-            0, cap["free_spaces"] - cap["incoming"] + len(order["vehicle_ids"])
-        )
+    cap = get_receiving_capacity(target_hub_id, exclude_order_id=exclude_order_id)
     if order and order.get("space_ids"):
         usable = {p["space_id"] for p in free_spaces(state, target_hub_id, exclude_order_id)}
-        if not usable.issuperset(order["space_ids"]):
-            return "Chỗ tiếp nhận tại Hub đích đã bị khóa hoặc không còn trống."
+        held = {
+            hold["space_id"]
+            for hold in state.get("dispatch_space_holds", [])
+            if hold["order_id"] == exclude_order_id and hold["status"] == "HELD"
+        }
+        if len(order["space_ids"]) != len(vehicle_ids) or not (usable & held).issuperset(order["space_ids"]):
+            return "Chỗ tiếp nhận tại Hub đích đã bị khóa hoặc không còn được giữ cho lệnh."
     if len(vehicle_ids) > cap["can_receive"]:
         return (
             f"Số lượng vượt quá {cap['can_receive']} chỗ trống có thể tiếp nhận tại {target['name']} "
-            f"({cap['free_spaces']} chỗ trống vật lý, {cap['incoming']} xe đang trên đường tới)."
+            f"({cap['free_spaces']} chỗ còn trống, {cap['incoming']} xe đã có lệnh đến)."
         )
     return None
 
@@ -642,6 +733,15 @@ def create_dispatch_order(
     )
 
 
+def _commit_dispatch_tables(state, staged, tables):
+    for table in tables:
+        for original, updated in zip(state.get(table, []), staged[table]):
+            if original != updated:
+                for key in original.keys() - updated.keys():
+                    del original[key]
+                original.update(updated)
+
+
 @atomic
 def depart_dispatch_order(order_id: str) -> dict[str, Any]:
     order = _find_order(order_id)
@@ -651,16 +751,25 @@ def depart_dispatch_order(order_id: str) -> dict[str, Any]:
         return _result(True, f"Lệnh {order_id} đã xuất phát.", order=order)
     if order["status"] != DISPATCH_PREPARING:
         return _result(False, f"Chỉ xuất phát được lệnh PREPARING (hiện tại: {order['status']}).")
+    _refresh_reservations()
     error = _validate_dispatch(
         order["source_hub_id"], order["target_hub_id"], order["vehicle_ids"],
-        exclude_order_id=order_id, check_limits=True,
+        exclude_order_id=order_id,
     )
     if error:
         return _result(False, f"Không thể xuất phát {order_id}: {error}")
     from modules.sub02.service import mark_vehicle_dispatched
 
-    for vehicle_id in order["vehicle_ids"]:
-        mark_vehicle_dispatched(get_state(), vehicle_id)
+    state = get_state()
+    tables = ("vehicles", "parking_spaces")
+    staged = {**state, **{table: [row.copy() for row in state[table]] for table in tables}}
+    try:
+        for vehicle_id in order["vehicle_ids"]:
+            mark_vehicle_dispatched(staged, vehicle_id)
+    except Exception:
+        logging.getLogger(__name__).exception("Could not depart dispatch %s", order_id)
+        return _result(False, f"Không thể ghi nhận xuất xe {order_id}. Lệnh vẫn chờ xuất xe.")
+    _commit_dispatch_tables(state, staged, tables)
     now = _now_dt()
     order["status"] = DISPATCH_TRANSITING
     order["departed_at"] = now.isoformat(timespec="seconds")
@@ -694,7 +803,6 @@ def complete_dispatch_order(order_id: str) -> dict[str, Any]:
         order["target_hub_id"],
         order["vehicle_ids"],
         exclude_order_id=order_id,
-        check_limits=True,
     )
     if error:
         return _arrival_failed(order, f"Không thể hoàn tất {order_id}: {error}")
@@ -720,12 +828,7 @@ def complete_dispatch_order(order_id: str) -> dict[str, Any]:
         if not result["ok"]:
             return _arrival_failed(order, f"Không thể hoàn tất {order_id}: {result['message']}")
 
-    for table in tables:
-        for original, updated in zip(state.get(table, []), staged[table]):
-            if original != updated:
-                for key in original.keys() - updated.keys():
-                    del original[key]
-                original.update(updated)
+    _commit_dispatch_tables(state, staged, tables)
     moved_count = len(order["vehicle_ids"])
 
     order.pop("arrival_reconciliation", None)
@@ -820,7 +923,7 @@ def _resource_info(resource_id: str) -> dict[str, Any] | None:
                 "resource_type": "CHARGING_POINT",
                 "hub_id": c["hub_id"],
                 "hub_name": hub_names.get(c["hub_id"], c["hub_id"]),
-                "label": _point_label(resource_id),
+                "label": charging_point_label(resource_id),
                 "status": c["status"],
             }
     return None
@@ -850,7 +953,7 @@ def list_resources() -> list[dict[str, str]]:
     return items
 
 
-def _impact_and_action(info: dict[str, Any]) -> tuple[str, dict[str, str], list[str]]:
+def _impact_and_action(info: dict[str, Any], hub: dict[str, Any]) -> tuple[str, dict[str, str], list[str]]:
     """Business impact text, suggested next action, and affected commitment IDs (FR-05-17)."""
     state = get_state()
     rtype, status = info["resource_type"], info["status"]
@@ -882,24 +985,38 @@ def _impact_and_action(info: dict[str, Any]) -> tuple[str, dict[str, str], list[
         return impact, {"label": "Lập lịch sạc", "target": "other:Lập lịch sạc"}, affected_ids
 
     if rtype == "VEHICLE":
+        view_hub = {"label": "Xem trạm", "target": "hub"}
+        if status == enums.VEHICLE_IN_USE:
+            return "Đang có khách thuê · Theo dõi xử lý an toàn", view_hub, affected_ids
+        if hub["stale"]:
+            return "Đã chặn cấp phát · Chờ dữ liệu mới để đánh giá số xe", view_hub, affected_ids
+
         pending_res = [
             r["reservation_id"]
             for r in state["reservations"]
             if r.get("hub_id") == hub_id and r.get("status") == "PENDING"
         ]
-        healthy_avail = sum(
-            1 for v in state["vehicles"] if v["hub_id"] == hub_id and available_vehicle(state, v)
-        )
-        if pending_res and healthy_avail < len(pending_res):
+        vehicles = hub["vehicles"]
+        reservation_gap = max(0, len(pending_res) - vehicles["free"])
+        if reservation_gap:
             affected_ids.extend(pending_res)
-            impact = f"Thiếu xe cho đặt trước: {', '.join(pending_res)}"
-        elif status == enums.VEHICLE_UNAVAILABLE:
-            impact = "Thiếu hụt 1 xe khả dụng"
-        elif status == enums.VEHICLE_IN_USE:
-            impact = "Đang có khách thuê · Chờ hết chuyến / Dừng khẩn"
-        else:
-            impact = "Đã chặn cấp phát mới"
-        return impact, {"label": "Điều chuyển xe", "target": "dispatch"}, affected_ids
+        need = max(vehicles["shortage"], reservation_gap)
+        if not need:
+            return "Đã cách ly xe · Hub đủ xe khả dụng", view_hub, affected_ids
+
+        remaining = max(0, need - vehicles["preparing"] - vehicles["on_the_way"])
+        unassigned = max(0, remaining - vehicles["needs_review"])
+        incoming = _incoming_vehicle_note(vehicles)
+        if unassigned:
+            reason = f"Thiếu {unassigned} xe chưa có lệnh bổ sung"
+            if reservation_gap:
+                reason += f" · {reservation_gap} lượt đặt chưa đủ xe tại Hub"
+            if incoming:
+                reason += f" · {incoming}"
+            return reason, {"label": "Điều chuyển xe", "target": "dispatch"}, affected_ids
+        label = "Kiểm tra lệnh điều chuyển" if remaining else "Theo dõi xe đến"
+        impact = "Cần đối soát lệnh bù thiếu xe" if remaining else "Đã có lệnh bù thiếu xe"
+        return f"{impact} · {incoming}", {"label": label, "target": "hub"}, affected_ids
 
     if rtype == "PARKING_SPACE":
         active_prsv = [
@@ -924,7 +1041,8 @@ def _impact_and_action(info: dict[str, Any]) -> tuple[str, dict[str, str], list[
     return impact, {"label": "Tổng quan mạng lưới", "target": "overview"}, affected_ids
 
 
-def get_incident_views(include_resolved: bool = False) -> list[dict[str, Any]]:
+@atomic
+def get_incident_views(include_resolved: bool = False, *, hubs=None) -> list[dict[str, Any]]:
     """Incidents enriched for display, most severe and newest first."""
     rank = {SEVERITY_HIGH: 0, SEVERITY_MEDIUM: 1, SEVERITY_LOW: 2}
     incidents = [
@@ -934,12 +1052,17 @@ def get_incident_views(include_resolved: bool = False) -> list[dict[str, Any]]:
     ]
     incidents.sort(key=lambda i: i["created_at"], reverse=True)
     incidents.sort(key=lambda i: rank.get(i["severity"], 9))
+    if hubs is None and incidents:
+        hubs = {row["hub_id"]: row for row in _hub_rows()}
     views = []
     for inc in incidents:
         info = _resource_info(inc["resource_id"])
         if info is None:
             continue
-        impact, action, affected_ids = _impact_and_action(info)
+        if inc["status"] == INCIDENT_RESOLVED:
+            impact, action, affected_ids = "Đã giải quyết", {}, []
+        else:
+            impact, action, affected_ids = _impact_and_action(info, hubs[info["hub_id"]])
         views.append(
             {
                 **inc,

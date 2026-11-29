@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import datetime, timedelta
 from pathlib import Path
 from threading import Event
@@ -11,6 +12,7 @@ from unittest.mock import patch
 from modules.sub01 import service as discovery
 from modules.sub02 import service as trips
 from modules.sub04 import service as charging
+from modules.sub05 import service as operations
 from modules.sub06 import service as simulation
 from modules.sub06.ui import SCENARIOS
 from shared.state import get_sandbox_store, get_state, reset_state
@@ -37,6 +39,10 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         app = AppTest.from_file(APP_PATH, default_timeout=30).run()
         self.assertFalse(app.exception)
         self._login(app, "student")
+        self.assertTrue(any("Xin chào, Hồ Nguyễn Thùy Dung" in row.value for row in app.markdown))
+        metro = next(button for button in app.button if (button.key or "").startswith("s1_hub_")
+                     and button.key.endswith("_HUB-01"))
+        self.assertIn("Trạm Ga Metro ĐHQG", metro.label)
 
         for tab_key in ("explore", "mine", "parking", "profile"):
             app.button(key=f"mob_nav_{tab_key}").click().run()
@@ -70,6 +76,9 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
 
         # 2. Operator Desktop Console (7 sidebar pages + Hub detail + 5 What-if scenarios)
         self._login(app, "operator")
+        self.assertTrue(any("Xin chào, Đạt (Operator)" in row.value for row in app.markdown))
+        self.assertTrue(any("Đạt (Operator)" in row.value for row in app.sidebar.markdown))
+        self.assertEqual(app.button(key="sub05_open_HUB-01").label, "Trạm Ga Metro ĐHQG")
         for page_key in ("network", "dispatch", "resources", "priority", "schedule", "incidents", "simulation"):
             app.button(key=f"operator_nav_button_{page_key}").click().run()
             self.assertFalse(app.exception, (page_key, [str(e.value) for e in app.exception]))
@@ -162,13 +171,41 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         app.button(key="sub04_save_departure").click().run()
         self.assertFalse(app.exception)
 
-        req_id = get_state()["shared_charging_requests"][0]["request_id"]
+        state = get_state()
+        request = state["shared_charging_requests"][0]
+        req_id = request["request_id"]
         app.button(key=f"sub04_priority_{req_id}").click().run()
         self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["operator_nav"], "schedule")
+        self.assertEqual(request["status"], "PENDING")
+        draft = deepcopy(state["charging_schedules"][0])
+        sched_id = draft["schedule_id"]
+        self.assertEqual(draft["status"], "PROPOSED")
 
-        app.button(key="sub04_go_sched").click().run()
+        app.button(key="operator_nav_button_priority").click().run()
+        existing_proposal = app.button(key=f"sub04_priority_{req_id}")
+        self.assertEqual(existing_proposal.label, "Xem đề xuất →")
+        existing_proposal.click().run()
+        self.assertEqual(state["charging_schedules"], [draft])
+
+        app.button(key="operator_nav_button_resources").click().run()
+        self.assertFalse(any(button.key == f"sub04_confirm_res_{sched_id}" for button in app.button))
+        app.button(key=f"sub04_view_proposal_{sched_id}").click().run()
+        self.assertEqual(app.session_state["operator_nav"], "schedule")
+        self.assertEqual(state["charging_schedules"], [draft])
+
+        now = datetime.now().astimezone()
+        unallocated = dict(
+            request, request_id="UNALLOCATED", departure_time=(now - timedelta(hours=1)).isoformat(),
+            created_at=(now - timedelta(hours=2)).isoformat(),
+        )
+        state["shared_charging_requests"].append(unallocated)
+        app.run()
         self.assertFalse(app.exception)
-        sched_id = get_state()["charging_schedules"][0]["schedule_id"]
+        self.assertTrue(any('class="s4-pill s4-red">Chưa phân bổ' in row.value for row in app.markdown))
+        self.assertFalse(any(">Từ chối<" in row.value for row in app.markdown))
+        self.assertEqual(unallocated["status"], "PENDING")
+        state["shared_charging_requests"].pop()
         app.button(key="sub04_plan_queue").click().run()
         self.assertFalse(app.exception)
         app.button(key="sub04_confirm_plan").click().run()
@@ -188,20 +225,30 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         app = AppTest.from_file(APP_PATH, default_timeout=30).run()
         self._login(app, "pstudent")
 
-        # SUB-03 Mobile UI: Parking booking + Charging booking at HUB-03
+        # Exercise the same full-day parking booking and charging slot regardless of the server hour.
+        day = datetime.now().astimezone().date() + timedelta(days=1)
         app.button(key="mob_nav_parking").click().run()
         app.button(key="s3_svc_open_parking").click().run()
         self.assertFalse(app.exception)
+        app.date_input(key="s3_pk_day").set_value(day).run()
+        charging_bay = next(button for button in app.button if (button.key or "").endswith("_PS-041"))
+        charging_bay.click().run()
+        app.button(key="s3_sh_off_2").click().run()
         app.button(key="s3_pk_confirm").click().run()
         self.assertFalse(app.exception)
         self.assertEqual(len(get_state()["parking_reservations"]), 1)
         app.button(key="s3_ps_home").click().run()
 
         app.button(key="s3_svc_open_charging").click().run()
+        app.date_input(key="s3_cg_day").set_value(day).run()
         self.assertFalse(app.exception)
+        self.assertTrue(any("Trạm ĐH Bách Khoa (CS2)" in row.value for row in app.markdown))
+        self.assertIn("Trụ #09", app.button(key="s3_cp_on_CP-009").label)
         app.button(key="s3_cg_confirm").click().run()
         self.assertFalse(app.exception)
         self.assertEqual(len(get_state()["charging_requests"]), 1)
+        self.assertEqual(len(get_state()["parking_reservations"]), 1)
+        self.assertTrue(any("Trụ #09" in row.value for row in app.markdown))
         app.button(key="s3_cs_home").click().run()
 
         # Switch to Operator: Dispatch 1 bike & complete arrival; confirm schedule then replace broken point
@@ -229,6 +276,8 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         sched_id = get_state()["charging_schedules"][0]["schedule_id"]
         app.button(key=f"sub04_confirm_{sched_id}").click().run()
         assigned_pt = get_state()["charging_schedules"][0]["charging_point_id"]
+        self.assertEqual(assigned_pt, "CP-009")
+        self.assertTrue(any("Trụ #09" in row.value for row in app.markdown))
 
         app.button(key="operator_nav_button_resources").click().run()
         # Report incident on assigned point via Incidents page
@@ -250,7 +299,14 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         self.assertEqual(get_state()["charging_schedules"][0]["charging_point_id"], assigned_pt)
         app.button(key=f"sub04_confirm_rep_{sched_id}").click().run()
         self.assertFalse(app.exception)
-        self.assertNotEqual(get_state()["charging_schedules"][0]["charging_point_id"], assigned_pt)
+        self.assertEqual(get_state()["charging_schedules"][0]["charging_point_id"], "CP-010")
+
+        app.button(key="operator_sign_out").click().run()
+        self._login(app, "pstudent")
+        app.button(key="mob_nav_profile").click().run()
+        self.assertTrue(any("Trần Yến Linh" in row.value for row in app.markdown))
+        app.button(key="mob_nav_parking").click().run()
+        self.assertIn("Trụ đã phân bổ · Trụ #10", [row.value for row in app.caption])
 
 
     def test_operator_charging_actions_restore_view_and_interrupt(self):
@@ -269,7 +325,39 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
 
         app = AppTest.from_file(APP_PATH, default_timeout=30).run()
         self._login(app, "operator")
+        seed_point = next(p for p in state["charging_points"] if p["charging_point_id"] == "CP-003")
+        seed_point["data_validity"] = "DISCONNECTED"
+        app.button(key="operator_nav_button_resources").click().run()
+        self.assertFalse(app.exception)
+        resource_text = [row.value for row in app.markdown]
+        self.assertTrue(any("Chưa có bản ghi phiên sạc" in row for row in resource_text))
+        self.assertFalse(any("EV-009" in row for row in resource_text))
+        self.assertTrue(any(">2 Không khả dụng<" in row for row in resource_text))
+        self.assertFalse(any(" Hỏng<" in row for row in resource_text))
+        seed_point.pop("data_validity")
+
+        from modules.sub04.ui import _format_battery
+
+        battery_samples = (
+            (None, "—"), ("bad", "—"), (float("nan"), "—"), ("NaN", "—"),
+            (float("inf"), "—"), (-1, "—"), (101, "—"), (True, "—"),
+            (10**1000, "—"), ("24.5", "24.5%"), (0, "0%"), (100, "100%"),
+        )
+        for index, (value, expected) in enumerate(battery_samples):
+            with self.subTest(battery_case=index):
+                self.assertEqual(_format_battery(value), expected)
+            state["shared_charging_requests"].append(dict(
+                state["shared_charging_requests"][0],
+                request_id=f"BATTERY-{index}", vehicle_id=f"BATTERY-FIXTURE-{index}",
+                current_battery=value,
+            ))
         app.button(key="operator_nav_button_priority").click().run()
+        self.assertFalse(app.exception)
+        self.assertTrue(any(">24.5%</div>" in row.value for row in app.markdown))
+        for index in range(len(battery_samples)):
+            self.assertIsNotNone(app.button(key=f"sub04_skip_BATTERY-{index}"))
+        del state["shared_charging_requests"][1:]
+
         app.button(key=f"sub04_skip_{request_id}").click().run()
         self.assertFalse(any(b.key == f"sub04_skip_{request_id}" for b in app.button))
         self.assertEqual(state["shared_charging_requests"][0]["status"], "PENDING")
@@ -286,11 +374,17 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         self.assertEqual(app.session_state["operator_nav"], "schedule")
         self.assertEqual(app.session_state["sub04_focused_schedule"], sid)
         self.assertIsNotNone(app.button(key=f"sub04_cancel_{sid}"))
+        self.assertFalse(any(button.key == "sub04_update_progress" for button in app.button))
 
         session_start = datetime.fromisoformat(draft["start_time"]) + timedelta(seconds=1)
         with patch.object(charging, "_now", return_value=session_start):
             charging.update_charging_progress(state, sid, 40)
-            app.button(key="operator_nav_button_resources").click().run()
+            point = next(p for p in state["charging_points"] if p["charging_point_id"] == draft["charging_point_id"])
+            point["data_validity"] = "DISCONNECTED"
+            app.button(key="sub04_go_resources").click().run()
+            self.assertEqual(app.session_state["operator_nav"], "resources")
+            self.assertTrue(app.button(key="sub04_resource_update").disabled)
+            self.assertIn("PHIÊN BỊ ẢNH HƯỞNG", " ".join(row.value for row in app.markdown))
             app.button(key=f"sub04_stop_sc_{sid}").click().run()
         self.assertFalse(app.exception, [e.value for e in app.exception])
         self.assertEqual(state["charging_schedules"][0]["status"], "INTERRUPTED")
@@ -299,6 +393,60 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         queued = charging.get_pending_charging_requests(state, "HUB-01")
         self.assertEqual(len(queued), 1)
         self.assertEqual(queued[0]["vehicle_id"], vehicle["vehicle_id"])
+
+    def test_parking_date_is_explicit_and_invalid_submission_keeps_bays_free(self):
+        from streamlit.testing.v1 import AppTest
+
+        now = datetime.now().astimezone().replace(hour=20, minute=0, second=0, microsecond=0)
+
+        class FixedClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+
+        with patch("modules.sub03.ui.datetime", FixedClock), patch("modules.sub03.service._now", return_value=now):
+            app = AppTest.from_file(APP_PATH, default_timeout=30).run()
+            self._login(app, "pstudent")
+            app.button(key="mob_nav_parking").click().run()
+            app.button(key="s3_svc_open_parking").click().run()
+            self.assertTrue(app.button(key="s3_sh_off_0").disabled)
+            self.assertTrue(app.button(key="s3_sh_off_1").disabled)
+            day = now.date() + timedelta(days=1)
+            app.date_input(key="s3_pk_day").set_value(day).run()
+            app.button(key="s3_sh_off_0").click().run()
+            app.text_input(key="s3_pk_plate_input").set_value("").run()
+            app.button(key="s3_pk_confirm").click().run()
+            self.assertTrue(app.error)
+            self.assertFalse(get_state()["temporary_holds"])
+            self.assertFalse(get_state()["parking_reservations"])
+
+            app.text_input(key="s3_pk_plate_input").set_value("59A-12345").run()
+            app.button(key="s3_pk_confirm").click().run()
+            self.assertFalse(app.exception)
+            reservation = get_state()["parking_reservations"][0]
+            self.assertEqual(datetime.fromisoformat(reservation["start_iso"]).date(), day)
+            self.assertTrue(any(day.strftime("%d/%m/%Y") in row.value for row in app.markdown))
+
+    def test_charging_screen_blocks_all_slots_when_charger_bays_are_full(self):
+        from streamlit.testing.v1 import AppTest
+
+        state = get_state()
+        for space in state["parking_spaces"]:
+            if space["hub_id"] == "HUB-01" and space["has_charger"]:
+                space["status"] = "RESERVED"
+
+        app = AppTest.from_file(APP_PATH, default_timeout=30).run()
+        self._login(app, "pstudent")
+        app.button(key="mob_nav_parking").click().run()
+        app.button(key="s3_main_hub_off_HUB-01").click().run()
+        app.button(key="s3_svc_open_charging").click().run()
+        self.assertFalse(app.exception)
+        slots = [button for button in app.button if (button.key or "").startswith("s3_ts_")]
+        self.assertEqual(len(slots), 4)
+        self.assertTrue(all(slot.disabled for slot in slots))
+        self.assertTrue(any("Hết ô đỗ hỗ trợ sạc" in slot.label for slot in slots))
+        self.assertFalse(any(button.key == "s3_cg_confirm" for button in app.button))
+        self.assertFalse(state["charging_requests"])
 
     def test_invalid_charging_submission_does_not_book_parking(self):
         from streamlit.testing.v1 import AppTest
@@ -354,6 +502,39 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         self.assertIsNone(trip["destination_hub_id"])
         self.assertEqual(state["incidents"][-1]["resource_id"], trip["vehicle_id"])
         self.assertFalse(any(p.get("vehicle_id") == trip["vehicle_id"] for p in state["parking_spaces"]))
+
+    def test_operator_follows_existing_incoming_order_from_shortage_alert(self):
+        from streamlit.testing.v1 import AppTest
+
+        hub_id = "HUB-03"
+        healthy = operations.get_transferable_vehicles(hub_id)["vehicles"]
+        for vehicle in healthy[3:]:
+            vehicle["status"] = "UNAVAILABLE"
+        incident = operations.create_or_update_incident(healthy[0]["vehicle_id"], "Xe phải bảo trì")["incident"]
+
+        app = AppTest.from_file(APP_PATH, default_timeout=30).run()
+        self._login(app, "operator")
+        app.button(key="operator_nav_button_incidents").click().run()
+        app.button(key=f"sub05_act_{incident['incident_id']}").click().run()
+        self.assertEqual(app.selectbox(key="sub05_tgt").value, hub_id)
+        app.number_input(key="sub05_qty_HUB-01_ELECTRIC_BICYCLE").set_value(1).run()
+        app.button(key="sub05_confirm").click().run()
+        order = get_state()["dispatch_orders"][0]
+
+        app.button(key="operator_nav_button_network").click().run()
+        track = next(button for button in app.button if button.label == "Theo dõi xe đến →")
+        track.click().run()
+        arrive_key = f"sub05_arrive_{order['order_id']}"
+        self.assertFalse(any(button.key == arrive_key for button in app.button))
+        self.assertTrue(any("Đang giữ ô tiếp nhận" in row.value for row in app.markdown))
+
+        self.assertTrue(operations.depart_dispatch_order(order["order_id"])["ok"])
+        app.run()
+        app.button(key=arrive_key).click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(order["status"], "COMPLETED")
+        app.button(key="operator_nav_button_incidents").click().run()
+        self.assertEqual(app.button(key=f"sub05_act_{incident['incident_id']}").label, "Xem trạm")
 
     def test_operator_cannot_confirm_dispatch_above_target_capacity(self):
         from streamlit.testing.v1 import AppTest

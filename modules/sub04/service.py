@@ -81,7 +81,7 @@ def _number(value, label):
         if not isfinite(result) or result < 0 or isinstance(value, bool):
             raise ValueError
         return result
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ValueError(f"Thiếu hoặc sai {label}.") from None
 
 
@@ -98,10 +98,11 @@ def receive_shared_vehicle_charging_need(state, vehicle_id, battery_level, depar
         needs = state.setdefault("shared_charging_requests", [])
         for req in needs:
             if req["vehicle_id"] == vehicle_id and req["status"] in ("PENDING", "CONFIRMED"):
-                req["current_battery"] = battery_level
-                req["hub_id"] = vehicle["hub_id"]
-                if departure_time and req["status"] == "PENDING":
-                    req["departure_time"] = departure_time
+                if req["status"] == CHARGING_REQUEST_PENDING:
+                    req["current_battery"] = battery_level
+                    req["hub_id"] = vehicle["hub_id"]
+                    if departure_time:
+                        req["departure_time"] = departure_time
                 return req.copy()
         req = dict(
             request_id=f"SHRQ-{len(needs) + 1:04d}",
@@ -254,9 +255,15 @@ def _window(state, req, start, end, allow_current_minute=False):
     requested_end = req.get("end_time")
     if requested_start is not None:
         requested_start = _date(requested_start, created)
-        if start is not None and _date(start, created) != requested_start:
-            raise ValueError("Lịch phải giữ đúng giờ bắt đầu yêu cầu.")
-        start = requested_start
+        if req.get("allow_start_within_window"):
+            if start is None:
+                start = max(earliest, requested_start)
+            elif _date(start, created) < requested_start:
+                raise ValueError("Lịch sạc không thể bắt đầu trước khung giờ đã yêu cầu.")
+        else:
+            if start is not None and _date(start, created) != requested_start:
+                raise ValueError("Lịch phải giữ đúng giờ bắt đầu yêu cầu.")
+            start = requested_start
     if requested_end is not None:
         requested_end = _date(requested_end, requested_start or created)
         if end is not None and _date(end, requested_start or created) != requested_end:
@@ -322,12 +329,32 @@ def _check_point(state, req, point, start, end, starting_schedule=None):
     return power
 
 
+def get_reference_point_ids(state, hub_id, start, end):
+    """List points usable for one request in this window, without holding them."""
+    with _LOCK:
+        hub = _find(state["hubs"], "hub_id", hub_id)
+        if hub_connection_validity(hub, _now()) != "VALID":
+            return []
+        points = []
+        for point in _hub_points(state, hub_id):
+            try:
+                _check_point(state, {"hub_id": hub_id}, point, start, end)
+            except ValueError:
+                continue
+            points.append(point["charging_point_id"])
+        return points
+
+
 def _candidate(state, req, start=None, end=None, point_id=None, allow_current_minute=False):
     if req["status"] != CHARGING_REQUEST_PENDING:
         raise ValueError("Yêu cầu không còn chờ xếp lịch.")
     start, end = _window(state, req, start, end, allow_current_minute=allow_current_minute)
     reasons = []
-    for p in _hub_points(state, req["hub_id"]):
+    points = _hub_points(state, req["hub_id"])
+    preferred_point_id = req.get("preferred_charging_point_id")
+    if preferred_point_id and point_id is None:
+        points.sort(key=lambda point: point["charging_point_id"] != preferred_point_id)
+    for p in points:
         if point_id and point_id != p["charging_point_id"]:
             continue
         try:
@@ -521,13 +548,15 @@ def update_charging_progress(state, schedule_id, progress):
         now = _now()
         if now < _date(s["start_time"]):
             raise ValueError("Chưa tới giờ bắt đầu sạc.")
+        if s["status"] == "CONFIRMED" and now >= _date(s["end_time"]):
+            expire_unused_schedules(state, s["request_id"])
+            raise ValueError("Khung giờ sạc đã kết thúc. Lịch và phân bổ đã được đóng.")
+        p = _find(state["charging_points"], "charging_point_id", s["charging_point_id"])
+        if _point_unusable(p):
+            raise ValueError("Trụ bị khóa hoặc dữ liệu chưa hợp lệ.")
         req = _find(_requests(state), "request_id", s["request_id"])
         if s["status"] == "CONFIRMED":
-            if now >= _date(s["end_time"]):
-                expire_unused_schedules(state, s["request_id"])
-                raise ValueError("Khung giờ sạc đã kết thúc. Lịch và phân bổ đã được đóng.")
             _validate_request_resources(state, req, require_check_in=True)
-            p = _find(state["charging_points"], "charging_point_id", s["charging_point_id"])
             if p["status"] != CHARGING_POINT_RESERVED:
                 raise ValueError("Trụ chưa sẵn sàng bắt đầu phiên.")
             if req["status"] != CHARGING_REQUEST_CONFIRMED:
@@ -570,9 +599,11 @@ def get_charging_resources(state, hub_id):
                     current_battery=req.get("current_battery"),
                 )
             )
-        points_out = []
-        for p in _hub_points(state, hub_id):
-            points_out.append(dict(p, effective_validity=point_validity(p)))
+        now = _now()
+        points_out = [
+            dict(p, effective_validity=point_validity(p, now), unusable=_point_unusable(p))
+            for p in points_by_id.values()
+        ]
         hub = _find(state["hubs"], "hub_id", hub_id)
         return dict(
             points=points_out,
@@ -727,10 +758,12 @@ def monitor_window(state, hub_id, start, end):
                 right = min(end, _date(s["end_time"]))
                 events[left] = events.get(left, 0) + s["power_kw"]
                 events[right] = events.get(right, 0) - s["power_kw"]
-            validity = point_validity(point)
+            validity = point["effective_validity"]
             status = point["status"]
             if validity != "VALID":
                 slot_status = validity
+            elif point["unusable"]:
+                slot_status = CHARGING_POINT_UNAVAILABLE
             elif status in ("AVAILABLE", "RESERVED"):
                 slot_status = "RESERVED" if allocations else "AVAILABLE"
             else:

@@ -273,6 +273,7 @@ def get_reference_charging_availability(state: dict[str, Any], hub_id: str) -> d
         for p in points
         if p.get("status") in ("AVAILABLE", "RESERVED")
         and not p.get("incident_blocked")
+        and not p.get("allocation_blocked")
         and point_validity(p) == "VALID"
     ]
     available_now = [
@@ -280,6 +281,7 @@ def get_reference_charging_availability(state: dict[str, Any], hub_id: str) -> d
         for p in points
         if p.get("status") == "AVAILABLE"
         and not p.get("incident_blocked")
+        and not p.get("allocation_blocked")
         and point_validity(p) == "VALID"
     ]
     active_schedules = [
@@ -670,37 +672,88 @@ def create_charging_request(
 
 
 @atomic
-def request_charging_at_hub(state, student_id, hub_id, license_plate, start_time, departure_time,
-                            current_battery, target_battery):
-    """Submit UC-07-01, automatically booking a bay only if the request succeeds."""
-    expire_unused_parking_reservations(state)
-    active_request_reservations = {
+def get_charging_booking_option(state, student_id, hub_id, start, end):
+    """Check both parking eligibility and SUB-04 reference availability for one window."""
+    from modules.sub04.service import get_reference_point_ids
+
+    now = _now()
+    option = {"start": start, "end": end, "reservation_id": None, "point_ids": [], "reason": ""}
+    if end <= start or start <= now:
+        return dict(option, reason="Đã qua giờ")
+
+    active_requests = {
         req["reservation_id"] for req in state["charging_requests"]
         if req["status"] in (CHARGING_REQUEST_PENDING, CHARGING_REQUEST_CONFIRMED)
     }
-    reservation = next(
-        (row for row in get_student_parking_reservations(state, student_id)
-         if row["hub_id"] == hub_id and row["has_charger"]
-         and row["status"] in (PARKING_RESERVED, PARKING_IN_USE)
-         and row["reservation_id"] not in active_request_reservations),
-        None,
-    )
-    if reservation:
-        return create_charging_request(
-            state, reservation["reservation_id"], student_id, current_battery, target_battery, departure_time
+    overlapping_reservation = False
+    for res in get_student_parking_reservations(state, student_id):
+        if res["hub_id"] != hub_id or res["status"] not in (PARKING_RESERVED, PARKING_IN_USE):
+            continue
+        arrival, departure = _parking_window(res, now)
+        if arrival >= end or departure <= start:
+            continue
+        overlapping_reservation = True
+        space = _find_space(state, res["space_id"])
+        if (res["reservation_id"] in active_requests or not space or not space["has_charger"]
+                or space.get("incident_blocked") or space["status"] == PARKING_UNAVAILABLE):
+            continue
+        start, end = max(start, arrival), min(end, departure)
+        option.update(start=start, end=end, reservation_id=res["reservation_id"])
+        break
+
+    if not option["reservation_id"]:
+        if not get_parking_spaces_by_hub(state, hub_id, only_available=True, only_with_charger=True):
+            return dict(option, reason="Hết ô đỗ hỗ trợ sạc")
+        if overlapping_reservation:
+            return dict(option, reason="Phiếu đỗ trong khung giờ này không dùng được để sạc")
+        if get_active_hold_for_student(state, student_id):
+            return dict(option, reason="Bạn đang giữ tạm một ô đỗ")
+
+    point_ids = get_reference_point_ids(state, hub_id, start, end)
+    if not point_ids:
+        return dict(option, reason="Không còn trụ sạc khả dụng trong khung giờ")
+    return dict(option, point_ids=point_ids)
+
+
+@atomic
+def request_charging_at_hub(state, student_id, hub_id, license_plate, start_time, departure_time,
+                            current_battery, target_battery, *, preferred_point_id=None):
+    """Submit UC-07-01 only if both a suitable bay and the requested window exist."""
+    if not (0 <= current_battery < target_battery <= 100):
+        raise ValueError("Mức pin mục tiêu phải lớn hơn mức pin hiện tại và nằm trong khoảng 1% – 100%.")
+    expire_unused_parking_reservations(state)
+    now = _now()
+    start = _resolve_clock(start_time, now).replace(microsecond=0)
+    end = _resolve_clock(departure_time, start).replace(microsecond=0)
+    option = get_charging_booking_option(state, student_id, hub_id, start, end)
+    if option["reason"]:
+        raise ValueError(f"{option['reason']}. Vui lòng chọn khung giờ hoặc Hub khác.")
+    if preferred_point_id is not None and preferred_point_id not in option["point_ids"]:
+        raise ValueError("Trụ ưu tiên vừa hết khả dụng. Vui lòng chọn lại.")
+    if preferred_point_id is not None and (option["start"], option["end"]) != (start, end):
+        raise ValueError("Khung giờ trên phiếu đỗ vừa thay đổi. Vui lòng chọn lại.")
+    start_iso, end_iso = option["start"].isoformat(), option["end"].isoformat()
+
+    def submit(target_state, reservation_id):
+        request = create_charging_request(
+            target_state, reservation_id, student_id, current_battery, target_battery, end_iso,
+            start_time=start_iso, end_time=end_iso,
         )
+        request["allow_start_within_window"] = True
+        if preferred_point_id:
+            request["preferred_charging_point_id"] = preferred_point_id
+        return request
+
+    if option["reservation_id"]:
+        return submit(state, option["reservation_id"])
 
     staged = deepcopy(state)
     spaces = get_parking_spaces_by_hub(staged, hub_id, only_available=True, only_with_charger=True)
-    if not spaces:
-        raise ValueError("Hiện không còn ô đỗ có trụ sạc trống tại trạm này.")
     hold = create_temporary_hold(staged, spaces[0]["space_id"], student_id)
     reservation = confirm_parking_reservation(
-        staged, hold["hold_id"], student_id, license_plate, start_time, departure_time
+        staged, hold["hold_id"], student_id, license_plate, start_iso, end_iso
     )
-    request = create_charging_request(
-        staged, reservation["reservation_id"], student_id, current_battery, target_battery, departure_time
-    )
+    request = submit(staged, reservation["reservation_id"])
     space = _find_space(state, reservation["space_id"])
     space["status"] = PARKING_RESERVED
     state["parking_reservations"].append(reservation)

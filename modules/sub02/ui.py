@@ -25,14 +25,6 @@ _FULL = (
     else {"use_container_width": True}
 )
 
-_VN_HUB_NAMES = {
-    "HUB-01": "Trạm Ga Metro ĐHQG",
-    "HUB-02": "Trạm KTX Khu A",
-    "HUB-03": "Trạm ĐH Bách Khoa (CS2)",
-    "HUB-04": "Trạm ĐH Công nghệ Thông tin (UIT)",
-    "HUB-05": "Trạm KTX Khu B",
-}
-
 _SUB02_CSS = """
 <style>
 .s2-live-card {
@@ -274,7 +266,7 @@ def _fmt_hhmm(iso_str: str) -> str:
 def render(state: dict, current_user: dict) -> None:
     st.markdown(_SUB02_CSS, unsafe_allow_html=True)
     student_id = current_user["user_id"]
-    hub_map = {h["hub_id"]: _VN_HUB_NAMES.get(h["hub_id"], h["name"]) for h in state["hubs"]}
+    hub_map = {h["hub_id"]: h["name"] for h in state["hubs"]}
     veh_map = {v["vehicle_id"]: v for v in state["vehicles"]}
 
     st.session_state.setdefault("s2_view", "main")
@@ -552,9 +544,8 @@ def render(state: dict, current_user: dict) -> None:
 
         for idx, h in enumerate(hub_list, start=1):
             is_sel = h["hub_id"] == chosen_ret_hid
-            h_vn = _VN_HUB_NAMES.get(h["hub_id"], h["name"])
             if st.button(
-                f"{idx} · {h_vn}\n\nCòn {h['available_parking_space_count']} chỗ đỗ trống",
+                f"{idx} · {h['name']}\n\nCòn {h['available_parking_space_count']} chỗ đỗ trống",
                 key=f"s2_ret_{'on' if is_sel else 'off'}_{h['hub_id']}",
                 **_FULL,
             ):
