@@ -1,6 +1,6 @@
 # Kịch bản kiểm thử bản tích hợp 6 SUB
 
-Phạm vi là bản Streamlit tích hợp, gồm Student UI và Operator UI trên nhánh `integration/submission-review`. Các ca dùng dữ liệu mẫu trong một tiến trình. Kết quả thực tế có thể khác về mã hoặc số lượng khi đã có người thao tác trước.
+Phạm vi là bản Streamlit tích hợp trên nhánh `fix/mvp-demo-backend`. Các ca tự động dùng SQLite tạm cho từng test. Kịch bản thủ công dùng hai tab trên cùng một tiến trình. Mã và số lượng có thể khác nếu giữ lại dữ liệu của lượt tập trước.
 
 ## Chuẩn bị
 
@@ -11,14 +11,15 @@ py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-Chạy ứng dụng bằng lệnh sau. Mở [ứng dụng cục bộ](http://127.0.0.1:8501).
+Chạy ứng dụng bằng lệnh sau. Mở [ứng dụng cục bộ](http://127.0.0.1:8505).
 
 ```powershell
-.\.venv\Scripts\python.exe -m streamlit run app.py --server.address 127.0.0.1 --server.port 8501
+$env:EMOBILITY_DATA_DIR = Join-Path (Get-Location).Path 'data\demo-mvp'
+.\.venv\Scripts\python.exe -m streamlit run app.py --server.address 127.0.0.1 --server.port 8505
 ```
 
 - Dùng mật khẩu `123` cho cả `student` và `operator`. Mở mỗi vai trò ở một tab trên cùng URL.
-- Khởi động lại Streamlit trước khi chạy kịch bản từ đầu để lấy lại dữ liệu mẫu. Refresh trình duyệt chỉ tải lại giao diện.
+- Chọn một thư mục dữ liệu mới và khởi động Streamlit để có dữ liệu mẫu sạch. Dùng lại thư mục cũ sẽ giữ giao dịch trong SQLite.
 - Ghi các mã phiếu, xe, yêu cầu, lịch sạc, trụ và lệnh theo giá trị thực tế. Chọn **Trạm Ga Metro ĐHQG (HUB-01)** cho xe dùng chung và đổi trụ. Chọn **Trạm ĐH Bách Khoa (CS2)** (`HUB-03`) cho xe cá nhân. Tên trạm hiển thị giống nhau trên Student và Operator.
 - Check-in và bắt đầu sạc dựa trên giờ máy chạy server. Chọn ca bao gồm giờ hiện tại nếu cần kiểm tra check-in. Các ca đến mốc hết hạn hoặc đang sạc có kiểm thử tự động với đồng hồ cố định.
 
@@ -41,8 +42,8 @@ Chạy theo thứ tự dưới đây hoặc dùng lượt dữ liệu mới cho 
 | UI-02 | Operator đăng nhập rồi mở lần lượt 7 mục sidebar. Từ **Tổng quan mạng lưới**, mở một Hub, quay lại và bấm **Chạy What-if →**. | Sidebar chọn đúng mục. Tiêu đề, bộ chọn Hub, thẻ chỉ số và bảng hiển thị đọc được. Nút tắt chuyển đúng màn. |
 | E2E-01 · SUB-01 | Student lọc Hub còn xe, mở Metro và đặt xe. Đọc mã lấy xe. Nếu kiểm tra hủy phiếu, hủy rồi đặt lại để tiếp tục. | Phiếu `PENDING`, có mã lấy xe. Hủy giải phóng lượt đặt. |
 | E2E-02 · SUB-02 | Ở Metro, nhập mã sai thử một lần. Báo lỗi chiếc xe đang chọn, chọn xe khác, nhập mã đúng và xác nhận. Trả xe về Metro với pin **12%**. | Mã sai giữ phiếu. Xe lỗi bị cô lập mà phiếu vẫn dùng được. Nhận xe đóng phiếu đặt. Trả xe đóng chuyến, ghi ô trả và sinh yêu cầu sạc xe dùng chung. |
-| E2E-03 · SUB-03 | `student` đặt ô có sạc tại Trạm ĐH Bách Khoa (CS2), ví dụ **P-41** nếu còn trống. Chọn ngày và ca đỗ, gửi yêu cầu sạc cùng ngày trong ca đỗ từ **30% lên 85%** và mở **Phiếu đỗ & Lịch sạc của tôi**. Check-in khi đang trong ca. | Có phiếu và yêu cầu `PENDING` liên kết cùng Hub. Check-in hợp lệ chuyển phiếu sang `IN_USE`. Check-in ngoài ca bị từ chối. |
-| E2E-04 · SUB-04 | Operator mở **Ưu tiên yêu cầu sạc** tại Metro. Bấm **Tạm ẩn** trên yêu cầu thiếu giờ cần xe, rồi **Hiện lại … yêu cầu đã tạm ẩn**. Sau đó chọn yêu cầu và **Lưu giờ cần xe** với một giờ trong tương lai. | Tạm ẩn chỉ đổi cách hiển thị trong phiên. Hiện lại khôi phục dòng. Bổ sung giờ đưa xe 12% vào nhóm dưới 30%. |
+| E2E-03 · SUB-03 | `student` đặt ô có sạc tại Trạm ĐH Bách Khoa (CS2), ví dụ **P-201** nếu còn trống. Chọn ngày, ca và nhập biển số. Gửi yêu cầu sạc cùng ngày trong ca đỗ rồi mở **Phiếu đỗ & Lịch sạc của tôi**. Check-in khi đang trong ca. | Có phiếu và yêu cầu `PENDING` liên kết cùng Hub, ô và biển số. Check-in hợp lệ chuyển phiếu sang `IN_USE`. Check-in ngoài ca bị từ chối. |
+| E2E-04 · SUB-04 | Operator mở **Ưu tiên yêu cầu sạc** tại Metro. Nếu có yêu cầu được liệt kê ở mục thiếu dữ liệu, thử **Tạm ẩn** và **Hiện lại**. Trên dòng xe vừa trả ở 12%, chọn giờ tương lai và bấm **Lưu giờ cần xe**. | Tạm ẩn và hiện lại chỉ đổi cách hiển thị trong phiên. Xe 12% thuộc nhóm dưới 30%. Giờ mới được dùng khi tạo đề xuất. |
 | E2E-05 · SUB-04 | Mở **Lập lịch sạc** → **Lập phương án theo thứ tự ưu tiên** → **Lập tất cả đề xuất** → **Xác nhận phần khả thi**. Mở **Giám sát tài nguyên sạc**, chọn khoảng giờ giao với lịch, sau đó **Xem lịch hẹn**. | Phương án giữ chỗ sau xác nhận. Trụ và đỉnh công suất xuất hiện trong khung giờ. **Xem lịch hẹn** đưa đến danh sách lịch đã xác nhận tại cùng Hub. |
 | E2E-06 · SUB-04/05 | Trước khi phiên bắt đầu, Operator báo sự cố cho đúng trụ đã được phân bổ ở Metro. Từ hồ sơ sự cố mở **Lập lịch sạc**, bấm **Tìm trụ thay thế** rồi xác nhận. | Trụ cũ bị cô lập. Lịch giữ mã đến khi xác nhận phương án. Trụ được đổi nếu còn đáp ứng giờ và công suất. |
 | E2E-07 · SUB-04 | Trên ca riêng, chờ đến giờ bắt đầu của một lịch xe dùng chung. Cập nhật tiến độ lên **40%**. Ở màn **Giám sát tài nguyên sạc**, mở **Ngắt an toàn** rồi **Xác nhận ngắt**. | Phiên đi vào lịch sử ở trạng thái **Đã ngắt**, vẫn ghi tiến độ 40%. Xe pin thấp vẫn chờ sạc và có yêu cầu tiếp theo. |
@@ -76,18 +77,18 @@ Chạy riêng các ca nghiệp vụ với `python -m unittest discover -s tests 
 
 ## Gửi nhánh cho nhóm bằng Git
 
-Tại repo tích hợp, xác nhận đang ở `integration/submission-review`. Sau đó kiểm tra các file đã stage rồi mới commit và push.
+Tại repo tích hợp, xác nhận đang ở `fix/mvp-demo-backend`. Sau đó kiểm tra các file đã stage rồi mới commit và push.
 
 ```powershell
 git branch --show-current
 git status --short
-git add -- app.py README.md PROJECT_TASKS.md TEST_PLAN.md modules shared tests .streamlit/config.toml
+git add -- .gitignore app.py README.md TEST_PLAN.md docs/DEMO_GUIDE.md modules shared tests
 git diff --cached --check
 git diff --cached --stat
-git commit -m "Integrate updated Operator UI and validate MVP workflows"
-git push -u origin integration/submission-review
+git commit -m "Stabilize integrated mobility MVP workflows"
+git push -u origin fix/mvp-demo-backend
 ```
 
-Nếu GitHub yêu cầu xác thực lại, dùng `git credential-manager github login --browser --force`, hoàn tất trên trình duyệt rồi chạy lại lệnh push. Sau khi push, mở [Pull Request từ nhánh tích hợp vào main](https://github.com/school-passed/smart-e-mobility-hub/compare/main...integration/submission-review?expand=1). Ghi các ca đã chạy và đính kèm ảnh những màn Operator đã chỉnh.
+Nếu GitHub yêu cầu xác thực lại, dùng `git credential-manager github login --browser --force`, hoàn tất trên trình duyệt rồi chạy lại lệnh push. Sau khi push lên repo đã cấp quyền, mở Pull Request vào nhánh của nhóm. Ghi các ca đã chạy và đính kèm ảnh những màn Operator đã kiểm tra.
 
-Thành viên đã clone có thể lấy nhánh bằng `git fetch origin` rồi chạy `git switch --track origin/integration/submission-review` ở lần đầu. Nếu máy đã có nhánh theo dõi, dùng `git switch integration/submission-review` và `git pull --ff-only`.
+Thành viên đã clone cùng repo có thể lấy nhánh bằng `git fetch origin` rồi chạy `git switch --track origin/fix/mvp-demo-backend` ở lần đầu. Nếu máy đã có nhánh theo dõi, dùng `git switch fix/mvp-demo-backend` và `git pull --ff-only`.

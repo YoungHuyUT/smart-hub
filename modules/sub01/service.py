@@ -17,7 +17,7 @@ from shared.enums import (
     RESERVATION_PENDING,
 )
 from shared.state import (
-    atomic, available_vehicle, hub_connection_validity, incoming_spaces, point_validity,
+    atomic, available_vehicle, free_spaces, hub_connection_validity, point_validity,
 )
 
 DEMO_RESERVATION_TTL_MINUTES = 30
@@ -74,44 +74,14 @@ def expire_pending_reservations(
 def get_hub_list(state: dict[str, Any]) -> list[dict[str, Any]]:
     """Return Hub summaries and read-only availability counts (UC-01)."""
     expire_pending_reservations(state)
-    from modules.sensors.service import get_operational_vehicle_metrics
-    from modules.sensors.service import get_operational_charger_metrics
-    from modules.sensors.service import get_operational_parking_metrics
-
-    display_vehicle_metrics = get_operational_vehicle_metrics()
-    display_charger_metrics = get_operational_charger_metrics()
-    display_parking_metrics = get_operational_parking_metrics()
-    from modules.sub03.service import clean_expired_holds
-
-    clean_expired_holds(state)
-    held_space_ids = {hold["space_id"] for hold in state.get("temporary_holds", [])}
-    held_space_ids.update(incoming_spaces(state))
-    vehicles_by_hub = {hub["hub_id"]: [] for hub in state["hubs"]}
-    spaces_by_hub = {hub["hub_id"]: [] for hub in state["hubs"]}
-    points_by_hub = {hub["hub_id"]: [] for hub in state["hubs"]}
-    for vehicle in state["vehicles"]:
-        if vehicle["hub_id"] in vehicles_by_hub:
-            vehicles_by_hub[vehicle["hub_id"]].append(vehicle)
-    for space in state["parking_spaces"]:
-        if space["hub_id"] in spaces_by_hub:
-            spaces_by_hub[space["hub_id"]].append(space)
-    for point in state["charging_points"]:
-        if point["hub_id"] in points_by_hub:
-            points_by_hub[point["hub_id"]].append(point)
-
     summaries = []
     for hub in state["hubs"]:
         hub_id = hub["hub_id"]
-        hub_vehicles = vehicles_by_hub[hub_id]
+        hub_vehicles = [v for v in state["vehicles"] if v["hub_id"] == hub_id]
         available_vehicles = sum(1 for v in hub_vehicles if available_vehicle(state, v))
-        hub_spaces = spaces_by_hub[hub_id]
-        available_parking = sum(
-            1 for p in hub_spaces
-            if p["status"] == "AVAILABLE"
-            and not p.get("incident_blocked")
-            and p["space_id"] not in held_space_ids
-        )
-        hub_points = points_by_hub[hub_id]
+        hub_spaces = [p for p in state["parking_spaces"] if p["hub_id"] == hub_id]
+        available_parking = len(free_spaces(state, hub_id))
+        hub_points = [cp for cp in state["charging_points"] if cp["hub_id"] == hub_id]
         available_points = sum(
             1
             for cp in hub_points
@@ -119,12 +89,7 @@ def get_hub_list(state: dict[str, Any]) -> list[dict[str, Any]]:
             and not cp.get("allocation_blocked") and point_validity(cp) == "VALID"
         )
         active_res = len(_active_reservations(state, hub_id))
-        parking_metric = display_parking_metrics[hub_id]
-        uncommitted_vehicles = (
-            max(0, display_vehicle_metrics[hub_id]["available_vehicles"])
-            if display_vehicle_metrics[hub_id]["source"] == "GBFS"
-            else max(0, available_vehicles - active_res)
-        )
+        uncommitted_vehicles = max(0, available_vehicles - active_res)
         slot_room = max(0, hub["reservation_capacity"] - hub["reserved_slot_count"])
         validity = hub_connection_validity(hub)
 
@@ -134,20 +99,10 @@ def get_hub_list(state: dict[str, Any]) -> list[dict[str, Any]]:
                 "available_vehicle_count": available_vehicles,
                 "uncommitted_vehicle_count": uncommitted_vehicles,
                 "total_vehicle_count": len(hub_vehicles),
-                "display_available_vehicle_count": display_vehicle_metrics[hub_id]["available_vehicles"],
-                "display_reserved_vehicle_count": display_vehicle_metrics[hub_id]["reserved_vehicles"],
-                "display_total_vehicle_count": display_vehicle_metrics[hub_id]["vehicle_total"],
-                "vehicle_data_source": display_vehicle_metrics[hub_id]["source"],
                 "available_parking_space_count": available_parking,
                 "total_parking_space_count": len(hub_spaces),
-                "display_available_parking_space_count": parking_metric["available_spaces"],
-                "display_total_parking_space_count": parking_metric["parking_total"],
-                "parking_data_source": parking_metric["source"],
                 "available_charging_point_count": available_points,
                 "total_charging_point_count": len(hub_points),
-                "display_available_charging_point_count": display_charger_metrics[hub_id]["available_connectors"],
-                "display_total_charging_point_count": display_charger_metrics[hub_id]["connector_total"],
-                "charger_data_source": display_charger_metrics[hub_id]["source"],
                 "available_reservation_slots": slot_room,
                 "can_accept_reservation": (
                     slot_room > 0 and uncommitted_vehicles > 0
@@ -251,19 +206,13 @@ def create_reservation(
     if available_slots <= 0:
         raise ValueError("Hub đã hết slot reservation.")
 
+    available_vehicle_count = sum(
+        1
+        for v in state["vehicles"]
+        if v["hub_id"] == hub_id and available_vehicle(state, v)
+    )
     active_reservation_count = len(_active_reservations(state, hub_id))
-    from modules.sensors.service import get_operational_vehicle_metrics
-    vehicle_metric = get_operational_vehicle_metrics().get(hub_id, {})
-    if vehicle_metric.get("source") == "GBFS":
-        remaining_vehicles = vehicle_metric["available_vehicles"]
-    else:
-        available_vehicle_count = sum(
-            1
-            for v in state["vehicles"]
-            if v["hub_id"] == hub_id and available_vehicle(state, v)
-        )
-        remaining_vehicles = available_vehicle_count - active_reservation_count
-    if remaining_vehicles <= 0:
+    if available_vehicle_count - active_reservation_count <= 0:
         raise ValueError("Hub không còn đủ xe khả dụng để đáp ứng reservation mới.")
 
     reservation_number = len(state["reservations"]) + 1

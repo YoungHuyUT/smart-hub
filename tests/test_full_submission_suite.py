@@ -6,6 +6,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta
 import hashlib
 import unittest
+from tests.sqlite_fixtures import SQLiteTestCase
 from unittest.mock import patch
 
 from modules.sub01 import service as sub01
@@ -18,9 +19,9 @@ from shared import auth
 from shared.state import reset_state
 
 
-class FullSubmissionSuiteTests(unittest.TestCase):
+class FullSubmissionSuiteTests(SQLiteTestCase):
     def setUp(self) -> None:
-        self.state = reset_state()
+        super().setUp()
 
     # ------------------------------------------------------------------
     # Authentication & Security NFR 3.1.4
@@ -58,7 +59,8 @@ class FullSubmissionSuiteTests(unittest.TestCase):
     def test_legacy_password_hash_is_upgraded_after_login(self) -> None:
         auth._ensure_users(self.state)
         user = self.state["users"][0]
-        user["password"] = f"sha256${hashlib.sha256(b'123').hexdigest()}"
+        with self.edit_state():
+            user["password"] = f"sha256${hashlib.sha256(b'123').hexdigest()}"
 
         ok, _, _ = auth.sign_in(self.state, "student", "123")
 
@@ -88,7 +90,8 @@ class FullSubmissionSuiteTests(unittest.TestCase):
         self.assertEqual(self.state["hubs"][0]["reserved_slot_count"], 1)
 
         # TC-SUB01 boundary: cancelling an overdue reservation marks EXPIRED and frees slot once
-        r1["expires_at"] = (datetime.now().astimezone() - timedelta(seconds=10)).isoformat()
+        with self.edit_state():
+            r1["expires_at"] = (datetime.now().astimezone() - timedelta(seconds=10)).isoformat()
         ok, msg = sub01.cancel_reservation(self.state, r1["reservation_id"], "STU-001")
         self.assertFalse(ok)
         self.assertIn("EXPIRED", msg)
@@ -128,9 +131,10 @@ class FullSubmissionSuiteTests(unittest.TestCase):
         self.assertEqual(replacement_veh["status"], "IN_USE")
 
         # TC-SUB02-005: destination Hub full -> rejected with nearby Hub suggestions
-        for sp in self.state["parking_spaces"]:
-            if sp["hub_id"] == "HUB-02" and sp["status"] == "AVAILABLE":
-                sp["status"] = "IN_USE"
+        with self.edit_state():
+            for sp in self.state["parking_spaces"]:
+                if sp["hub_id"] == "HUB-02" and sp["status"] == "AVAILABLE":
+                    sp["status"] = "IN_USE"
         full_ret = sub02.return_vehicle(
             self.state, "STU-001", good_pickup["trip"]["trip_id"], "HUB-02", 65
         )
@@ -213,7 +217,8 @@ class FullSubmissionSuiteTests(unittest.TestCase):
         # TC-SUB03-003: check-in -> start charging -> check-out blocked while IN_USE -> finish -> check-out
         ok_ci, _ = sub03.check_in_vehicle(self.state, prsv["reservation_id"], "STU-001")
         self.assertTrue(ok_ci)
-        self.state["charging_schedules"][0]["start_time"] = (now - timedelta(seconds=5)).isoformat(timespec="seconds")
+        with self.edit_state():
+            self.state["charging_schedules"][0]["start_time"] = (now - timedelta(seconds=5)).isoformat(timespec="seconds")
         sub04.update_charging_progress(self.state, conf["schedule_id"], 50)
         ok_co_early, _ = sub03.check_out_vehicle(self.state, prsv["reservation_id"], "STU-001")
         self.assertFalse(ok_co_early)
@@ -278,7 +283,8 @@ class FullSubmissionSuiteTests(unittest.TestCase):
 
         # 3. Resolving an incident on a low-battery (<20%) vehicle keeps it CHARGING, never AVAILABLE
         low_veh = next(v for v in self.state["vehicles"] if v["vehicle_id"] == "EV-001")
-        low_veh["battery_level"] = 12
+        with self.edit_state():
+            low_veh["battery_level"] = 12
         inc_v = sub05.create_or_update_incident("EV-001", "Xẹp lốp", severity="MEDIUM", reported_by="OP-001")
         self.assertEqual(low_veh["status"], "UNAVAILABLE")
         sub05.resolve_incident(inc_v["incident"]["incident_id"], resolved_by="OP-001")
@@ -337,17 +343,19 @@ class FullSubmissionSuiteTests(unittest.TestCase):
         self.assertTrue(len(errs) >= 1)
 
         # TC-SUB06-003: Disconnected Hub snapshot rejected
-        self.state["hubs"][0]["data_validity"] = "DISCONNECTED"
+        with self.edit_state():
+            self.state["hubs"][0]["data_validity"] = "DISCONNECTED"
         bad_snap = sub06.get_network_snapshot(self.state, "HUB-01")
         self.assertFalse(bad_snap["data_complete"])
         with self.assertRaises(sub06.SimulationInputError):
             sub06.run_simulation("metro_demand_surge", {"base_demand": 6, "increase_percent": 50}, bad_snap)
 
         # TC-SUB06-004: Infeasible recommendation when no donor Hub has spare vehicles
-        self.state["hubs"][0]["data_validity"] = "VALID"
-        for v in self.state["vehicles"]:
-            if v["hub_id"] != "HUB-01":
-                v["status"] = "IN_USE"
+        with self.edit_state():
+            self.state["hubs"][0]["data_validity"] = "VALID"
+            for v in self.state["vehicles"]:
+                if v["hub_id"] != "HUB-01":
+                    v["status"] = "IN_USE"
         isolated_snap = sub06.get_network_snapshot(self.state, "HUB-01")
         r_infeasible = sub06.run_simulation(
             "metro_demand_surge", {"base_demand": 10, "increase_percent": 50}, isolated_snap
@@ -378,16 +386,17 @@ class FullSubmissionSuiteTests(unittest.TestCase):
         self.assertIsNotNone(shortage["infeasibility_reason"])
 
         parking_state = reset_state()
-        for space in parking_state["parking_spaces"]:
-            if space["hub_id"] != "HUB-03" and space["status"] == "AVAILABLE":
-                space["status"] = "IN_USE"
-        remaining = [
-            space
-            for space in parking_state["parking_spaces"]
-            if space["hub_id"] == "HUB-01" and space["status"] == "IN_USE"
-        ]
-        for space in remaining[:2]:
-            space["status"] = "AVAILABLE"
+        with self.edit_state():
+            for space in parking_state["parking_spaces"]:
+                if space["hub_id"] != "HUB-03" and space["status"] == "AVAILABLE":
+                    space["status"] = "IN_USE"
+            remaining = [
+                space
+                for space in parking_state["parking_spaces"]
+                if space["hub_id"] == "HUB-01" and space["status"] == "IN_USE"
+            ]
+            for space in remaining[:2]:
+                space["status"] = "AVAILABLE"
         parking_snapshot = sub06.get_network_snapshot(parking_state, "HUB-03")
         parking = sub06.run_simulation(
             "hub_near_capacity",

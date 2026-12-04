@@ -15,6 +15,7 @@ from shared.sqlite_store import SQLiteStateStore
 STATE_LOCK = RLock()
 SANDBOX_LOCK = RLock()
 _TRANSACTION = local()
+MIN_OPERATING_BATTERY_LEVEL = 20
 
 
 def _store_transaction(name, lock, store_getter, *, read_only=False):
@@ -68,8 +69,11 @@ def _to_timestamp(value: Any) -> float | None:
 
 
 def available_vehicle(state: dict[str, Any], vehicle: dict[str, Any]) -> bool:
+    battery = vehicle.get("battery_level")
     return (
         vehicle["status"] == "AVAILABLE"
+        and isinstance(battery, (int, float)) and not isinstance(battery, bool)
+        and MIN_OPERATING_BATTERY_LEVEL <= battery <= 100
         and not vehicle.get("incident_blocked")
         and not any(
             order["status"] in ("PREPARING", "TRANSITING")
@@ -339,6 +343,7 @@ def _seed_data() -> dict[str, Any]:
         "incidents": [],
         "audit_logs": [],
         "simulation_history": [],
+        "_parking_capacity_migration": 2,
         "next_trip_number": 1,
         "next_parking_reservation_number": 1,
         "next_charging_request_number": 1,
@@ -348,7 +353,7 @@ def _seed_data() -> dict[str, Any]:
     }
 
 
-def _data_dir() -> Path:
+def data_directory() -> Path:
     configured = os.getenv("EMOBILITY_DATA_DIR")
     return Path(configured).expanduser() if configured else Path(__file__).resolve().parents[1] / "data"
 
@@ -358,10 +363,10 @@ def _empty_sandbox() -> dict[str, Any]:
 
 
 _OPERATIONAL_STORE = SQLiteStateStore(
-    _data_dir() / "operational_emobility.sqlite", _seed_data, "operational_state"
+    data_directory() / "operational_emobility.sqlite", _seed_data, "operational_state"
 )
 _SIMULATION_STORE = SQLiteStateStore(
-    _data_dir() / "simulation_sandbox.sqlite", _empty_sandbox, "simulation_state"
+    data_directory() / "simulation_sandbox.sqlite", _empty_sandbox, "simulation_state"
 )
 
 

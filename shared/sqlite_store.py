@@ -177,7 +177,8 @@ class SQLiteStateStore:
             connection.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
             version = self._version(connection)
             stored, before = self._read_rows(connection)
-            _replace(target, stored)
+            if self._payloads(target) != before:
+                _replace(target, stored)
             yield target
             after = {key: _encode({"value": value}) for key, value in target.items()}
             if read_only and after != before:

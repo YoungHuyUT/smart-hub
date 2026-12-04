@@ -349,9 +349,9 @@ def render(state: dict, current_user: dict) -> None:
 
         code_input = st.text_input(
             "Pickup code",
-            value=str(rsv["pickup_code"]),
+            placeholder="Nhập mã 6 số trên phiếu đặt xe",
             max_chars=6,
-            key="s2_pu_code_input",
+            key=f"s2_pu_code_input_{rsv['reservation_id']}",
         )
 
         if st.button("Xác nhận nhận xe & mở khóa", type="primary", key="s2_pu_confirm", **_FULL):
@@ -716,14 +716,14 @@ def render(state: dict, current_user: dict) -> None:
         origin_name = hub_map.get(active_trip["origin_hub_id"], active_trip["origin_hub_id"])
         v_obj = veh_map.get(active_trip["vehicle_id"], {})
         v_type_vn = "Xe đạp điện" if v_obj.get("vehicle_type") == "ELECTRIC_BICYCLE" else "Xe máy điện"
-        cur_bat = max(10, int(active_trip["start_battery_level"]) - 8)
+        start_battery = active_trip["start_battery_level"]
 
         st.markdown(
             f"""
             <div class="s2-live-card">
                 <div class="s2-live-top">
                     <span class="s2-live-tag">● CHUYẾN ĐI ĐANG DIỄN RA</span>
-                    <span class="s2-bat-pill">{cur_bat}% Pin</span>
+                    <span class="s2-bat-pill">Pin lúc nhận · {start_battery}%</span>
                 </div>
                 <div class="s2-veh-row">
                     <span class="s2-veh-icon">🚲</span>

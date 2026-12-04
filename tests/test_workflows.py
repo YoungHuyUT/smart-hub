@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import unittest
+from tests.sqlite_fixtures import SQLiteTestCase
 from copy import deepcopy
 from datetime import datetime, timedelta
 
@@ -14,9 +15,9 @@ from modules.sub05 import service as sub05
 from modules.sub06 import service as sub06
 
 
-class IntegrationTests(unittest.TestCase):
+class IntegrationTests(SQLiteTestCase):
     def setUp(self):
-        self.state = reset_state()
+        super().setUp()
 
     def test_reserve_pickup_return_to_shared_charging(self):
         reservation = sub01.create_reservation(self.state, "STU-001", "HUB-01")
@@ -76,7 +77,8 @@ class IntegrationTests(unittest.TestCase):
 
     def test_operator_refresh_expires_reservations(self):
         reservation = sub01.create_reservation(self.state, "STU-001", "HUB-01")
-        reservation["expires_at"] = (datetime.now().astimezone() - timedelta(minutes=1)).isoformat()
+        with self.edit_state():
+            reservation["expires_at"] = (datetime.now().astimezone() - timedelta(minutes=1)).isoformat()
         self.assertEqual(self.state["hubs"][0]["reserved_slot_count"], 1)
         sub05.refresh()
         self.assertEqual(reservation["status"], "EXPIRED")

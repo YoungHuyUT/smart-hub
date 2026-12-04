@@ -26,6 +26,7 @@ from shared.state import atomic, free_spaces, incoming_spaces, point_validity
 TEMPORARY_HOLD_TTL_MINUTES = 5
 
 
+
 @atomic
 def reserve_dispatch_spaces(state, order_id: str, hub_id: str, count: int) -> list[str]:
     if not order_id or not isinstance(count, int) or count < 1:
@@ -115,19 +116,7 @@ def set_parking_space_incident_blocked(state, space_id: str, blocked: bool) -> N
             space["status"] = PARKING_UNAVAILABLE
         return
     space.pop("incident_blocked", None)
-    reservation = next(
-        (
-            row for row in state.get("parking_reservations", [])
-            if row["space_id"] == space_id and row["status"] in ("RESERVED", "IN_USE")
-        ),
-        None,
-    )
-    if reservation:
-        space["status"] = reservation["status"]
-    elif space.get("vehicle_id"):
-        space["status"] = PARKING_IN_USE
-    else:
-        space["status"] = PARKING_AVAILABLE
+    _refresh_private_space(state, space)
 
 
 def _now() -> datetime:
@@ -169,6 +158,45 @@ def _parking_window(reservation, now):
     return arrival, departure
 
 
+def _overlaps(start, end, other_start, other_end):
+    return start < other_end and other_start < end
+
+
+def _space_allows_window(state, space, start, end, now, *, excluding_hold=None):
+    """Check a dated private reservation while retaining physical and dispatch locks."""
+    sid = space["space_id"]
+    if (space.get("incident_blocked") or space["status"] not in (PARKING_AVAILABLE, PARKING_RESERVED)
+            or sid in incoming_spaces(state)):
+        return False
+    reservations = [
+        row for row in state["parking_reservations"]
+        if row["space_id"] == sid and row["status"] == PARKING_RESERVED
+    ]
+    if space["status"] == PARKING_RESERVED and not reservations:
+        return False
+    if any(_overlaps(start, end, *_parking_window(row, now)) for row in reservations):
+        return False
+    return not any(
+        hold["space_id"] == sid and hold["hold_id"] != excluding_hold
+        and (hold.get("start_iso") is None or _overlaps(
+            start, end, _parse_datetime(hold["start_iso"]), _parse_datetime(hold["end_iso"])
+        ))
+        for hold in state["temporary_holds"]
+    )
+
+
+def _refresh_private_space(state, space):
+    related = {row["status"] for row in state["parking_reservations"] if row["space_id"] == space["space_id"]}
+    if PARKING_IN_USE in related or space.get("vehicle_id"):
+        space["status"] = PARKING_IN_USE
+    elif space.get("incident_blocked"):
+        space["status"] = PARKING_UNAVAILABLE
+    elif PARKING_RESERVED in related:
+        space["status"] = PARKING_RESERVED
+    else:
+        space["status"] = PARKING_AVAILABLE
+
+
 @atomic
 def expire_unused_parking_reservations(state, now=None):
     """Release booked spaces after the end of a reservation with no check-in."""
@@ -180,10 +208,10 @@ def expire_unused_parking_reservations(state, now=None):
         if not ok:
             continue
         space = _find_space(state, reservation["space_id"])
-        if space and space["status"] == PARKING_RESERVED:
-            space["status"] = PARKING_UNAVAILABLE if space.get("incident_blocked") else PARKING_AVAILABLE
         reservation["status"] = PARKING_RESERVATION_EXPIRED
         reservation["expired_at"] = now.isoformat(timespec="seconds")
+        if space:
+            _refresh_private_space(state, space)
 
 
 def _find_space(state: dict[str, Any], space_id: str) -> dict[str, Any] | None:
@@ -236,9 +264,13 @@ def get_parking_spaces_by_hub(
     hub_id: str,
     only_available: bool = False,
     only_with_charger: bool = False,
+    *,
+    start: datetime | None = None,
+    end: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """List parking spaces at a Hub, reflecting holds, dispatch locks, and incidents."""
-    clean_expired_holds(state)
+    now = _now()
+    clean_expired_holds(state, now)
     student_held_ids = {h["space_id"] for h in state.setdefault("temporary_holds", [])}
     dispatch_held_ids = incoming_spaces(state)
 
@@ -251,6 +283,11 @@ def get_parking_spaces_by_hub(
 
         if space.get("incident_blocked") or space["status"] == PARKING_UNAVAILABLE:
             effective_status = PARKING_UNAVAILABLE
+        elif start is not None and end is not None:
+            if _space_allows_window(state, space, start, end, now):
+                effective_status = PARKING_AVAILABLE
+            else:
+                effective_status = PARKING_IN_USE if space["status"] == PARKING_IN_USE else PARKING_RESERVED
         elif space["status"] == PARKING_AVAILABLE and space["space_id"] in student_held_ids:
             effective_status = "HELD (5m)"
         elif space["status"] == PARKING_AVAILABLE and space["space_id"] in dispatch_held_ids:
@@ -258,37 +295,16 @@ def get_parking_spaces_by_hub(
         else:
             effective_status = space["status"]
 
+        if only_available and effective_status != PARKING_AVAILABLE:
+            continue
+
         results.append({**space, "effective_status": effective_status})
-
-    from modules.sensors.service import get_operational_parking_metrics
-    parking_metric = get_operational_parking_metrics().get(hub_id, {})
-    if parking_metric.get("source") == "GBFS":
-        capacity = min(int(parking_metric["parking_total"]), len(results))
-        results = results[:capacity]
-        remaining_api_free = int(parking_metric["available_spaces"])
-        for space in results:
-            if space["effective_status"] in {"HELD (5m)", "HELD (Điều chuyển)", PARKING_UNAVAILABLE}:
-                continue
-            if remaining_api_free > 0:
-                space["effective_status"] = PARKING_AVAILABLE
-                remaining_api_free -= 1
-            else:
-                space["effective_status"] = "FULL (scaled sample)"
-
-    if only_available:
-        results = [space for space in results if space["effective_status"] == PARKING_AVAILABLE]
     return results
 
 
 def get_reference_charging_availability(state: dict[str, Any], hub_id: str) -> dict[str, Any]:
     """Read-only reference charging availability at a Hub before submitting UC-07-01."""
     points = [p for p in state.get("charging_points", []) if p.get("hub_id") == hub_id]
-    from modules.sensors.service import get_operational_charger_metrics
-    charger_metric = get_operational_charger_metrics().get(hub_id, {})
-    if charger_metric.get("source") == "Plug Charging":
-        points = sorted(points, key=lambda point: point["charging_point_id"])[
-            :int(charger_metric["connector_total"])
-        ]
     usable_points = [
         p
         for p in points
@@ -312,16 +328,10 @@ def get_reference_charging_availability(state: dict[str, Any], hub_id: str) -> d
     ]
     hub = _find_hub(state, hub_id) or {}
     cap_kw = hub.get("charging_capacity_kw") or sum(float(p.get("power_kw", 0)) for p in points)
-    external = charger_metric.get("source") == "Plug Charging"
     return {
-        "total_points": charger_metric["connector_total"] if external else len(points),
-        "usable_points": (
-            charger_metric["available_connectors"] + charger_metric["reserved_connectors"]
-            if external else len(usable_points)
-        ),
-        "available_now_points": (
-            charger_metric["available_connectors"] if external else len(available_now)
-        ),
+        "total_points": len(points),
+        "usable_points": len(usable_points),
+        "available_now_points": len(available_now),
         "active_schedules": len(active_schedules),
         "capacity_kw": cap_kw,
     }
@@ -333,9 +343,10 @@ def get_reference_charging_availability(state: dict[str, Any], hub_id: str) -> d
 
 @atomic
 def create_temporary_hold(
-    state: dict[str, Any], space_id: str, student_id: str, now: datetime | None = None
+    state: dict[str, Any], space_id: str, student_id: str, now: datetime | None = None,
+    *, start: datetime | None = None, end: datetime | None = None,
 ) -> dict[str, Any]:
-    """Hold an AVAILABLE parking space for 5 minutes."""
+    """Hold a parking window for five minutes. Legacy callers can hold the whole space."""
     current_time = now or _now()
     expire_unused_parking_reservations(state, current_time)
     clean_expired_holds(state, current_time)
@@ -349,15 +360,17 @@ def create_temporary_hold(
     space = _find_space(state, space_id)
     if space is None:
         raise ValueError("Không tìm thấy ô đỗ xe.")
-    sensor_available = get_parking_spaces_by_hub(state, space["hub_id"], only_available=True)
-    if not any(candidate["space_id"] == space_id for candidate in sensor_available):
-        raise ValueError("Ô đỗ không nằm trong số chỗ khả dụng của snapshot sensor hiện tại.")
-    if space.get("incident_blocked") or space["status"] != PARKING_AVAILABLE:
-        raise ValueError(f"Ô đỗ {space_id} hiện không trống (trạng thái: {space['status']}).")
-
-    held_space_ids = {h["space_id"] for h in state.setdefault("temporary_holds", [])}
-    if space_id in held_space_ids or space_id in incoming_spaces(state):
-        raise ValueError(f"Ô đỗ {space_id} đang được giữ tạm hoặc chờ xe điều chuyển đến.")
+    if (start is None) != (end is None):
+        raise ValueError("Cần chọn đủ giờ bắt đầu và kết thúc.")
+    if start is not None:
+        if end <= start or end <= current_time:
+            raise ValueError("Khung giờ đỗ không hợp lệ hoặc đã kết thúc.")
+        if not _space_allows_window(state, space, start, end, current_time):
+            raise ValueError(f"Ô đỗ {space_id} không còn khả dụng trong ca đã chọn.")
+    elif (space.get("incident_blocked") or space["status"] != PARKING_AVAILABLE
+          or space_id in incoming_spaces(state)
+          or any(h["space_id"] == space_id for h in state["temporary_holds"])):
+        raise ValueError(f"Ô đỗ {space_id} hiện không trống hoặc đang được giữ.")
 
     hold_id = f"HOLD-{uuid4().hex[:12].upper()}"
     hold = {
@@ -369,6 +382,8 @@ def create_temporary_hold(
         "created_at": current_time.isoformat(timespec="seconds"),
         "expires_at": (current_time + timedelta(minutes=TEMPORARY_HOLD_TTL_MINUTES)).isoformat(timespec="seconds"),
     }
+    if start is not None:
+        hold.update(start_iso=start.isoformat(), end_iso=end.isoformat())
     state["temporary_holds"].append(hold)
     return hold
 
@@ -429,10 +444,6 @@ def confirm_parking_reservation(
         raise ValueError("Vui lòng nhập biển số xe điện cá nhân.")
 
     space = _find_space(state, hold["space_id"])
-    if space is None or space.get("incident_blocked") or space["status"] != PARKING_AVAILABLE:
-        state["temporary_holds"] = [h for h in holds if h["hold_id"] != hold_id]
-        raise ValueError("Ô đỗ không còn khả dụng để xác nhận.")
-
     # Resolve same-day shifts (e.g. 12:00 - 18:00 booked at 15:05) on today when end is still ahead
     try:
         s_clk = time.fromisoformat(str(start_time).strip())
@@ -451,6 +462,15 @@ def confirm_parking_reservation(
         departure = _resolve_clock(end_time, arrival, grace_past_minutes=0)
     if departure <= arrival or departure <= current_time:
         raise ValueError("Khung giờ đỗ không hợp lệ (giờ rời đi phải sau giờ đến và ở tương lai).")
+    if hold.get("start_iso") and (arrival, departure) != (
+        _parse_datetime(hold["start_iso"]), _parse_datetime(hold["end_iso"]),
+    ):
+        raise ValueError("Khung giờ đã thay đổi. Vui lòng giữ lại ô cho ca mới.")
+    if space is None or not _space_allows_window(
+        state, space, arrival, departure, current_time, excluding_hold=hold_id
+    ):
+        state["temporary_holds"] = [h for h in holds if h["hold_id"] != hold_id]
+        raise ValueError("Ô đỗ không còn khả dụng để xác nhận.")
 
     number = state.get("next_parking_reservation_number", len(state["parking_reservations"]) + 1)
     state["next_parking_reservation_number"] = number + 1
@@ -522,8 +542,8 @@ def cancel_parking_reservation(
     reservation["cancelled_at"] = _now().isoformat(timespec="seconds")
 
     space = _find_space(state, reservation["space_id"])
-    if space is not None and space["status"] == PARKING_RESERVED:
-        space["status"] = PARKING_UNAVAILABLE if space.get("incident_blocked") else PARKING_AVAILABLE
+    if space is not None:
+        _refresh_private_space(state, space)
 
     extra_msg = f" (Đã tự động hủy kèm {cascaded_count} yêu cầu sạc liên quan)." if cascaded_count else "."
     return True, f"Đã hủy phiếu đặt chỗ {reservation_id} và trả lại ô {reservation['space_id']}{extra_msg}"
@@ -592,7 +612,7 @@ def check_out_vehicle(
 
     space = _find_space(state, reservation["space_id"])
     if space is not None:
-        space["status"] = PARKING_UNAVAILABLE if space.get("incident_blocked") else PARKING_AVAILABLE
+        _refresh_private_space(state, space)
 
     return True, f"Check-out thành công! Ô đỗ {reservation['space_id']} đã được trả về trạng thái AVAILABLE."
 
@@ -732,7 +752,9 @@ def get_charging_booking_option(state, student_id, hub_id, start, end):
         break
 
     if not option["reservation_id"]:
-        if not get_parking_spaces_by_hub(state, hub_id, only_available=True, only_with_charger=True):
+        if not get_parking_spaces_by_hub(
+            state, hub_id, only_available=True, only_with_charger=True, start=start, end=end
+        ):
             return dict(option, reason="Hết ô đỗ hỗ trợ sạc")
         if overlapping_reservation:
             return dict(option, reason="Phiếu đỗ trong khung giờ này không dùng được để sạc")
@@ -777,9 +799,17 @@ def request_charging_at_hub(state, student_id, hub_id, license_plate, start_time
     if option["reservation_id"]:
         return submit(state, option["reservation_id"])
 
+    if not (license_plate or "").strip():
+        raise ValueError("Vui lòng nhập biển số xe điện cá nhân để giữ ô đỗ và gửi yêu cầu sạc.")
     staged = deepcopy(state)
-    spaces = get_parking_spaces_by_hub(staged, hub_id, only_available=True, only_with_charger=True)
-    hold = create_temporary_hold(staged, spaces[0]["space_id"], student_id)
+    spaces = get_parking_spaces_by_hub(
+        staged, hub_id, only_available=True, only_with_charger=True,
+        start=option["start"], end=option["end"],
+    )
+    if not spaces:
+        raise ValueError("Ô có sạc vừa thay đổi. Vui lòng chọn lại khung giờ.")
+    hold = create_temporary_hold(staged, spaces[0]["space_id"], student_id,
+                                 start=option["start"], end=option["end"])
     reservation = confirm_parking_reservation(
         staged, hold["hold_id"], student_id, license_plate, start_iso, end_iso
     )
@@ -800,6 +830,23 @@ def get_student_charging_requests(
     """Return all charging requests submitted by a student, newest first."""
     records = [r for r in state["charging_requests"] if r["student_id"] == student_id]
     return sorted(records, key=lambda item: item["created_at"], reverse=True)
+
+
+@atomic
+@atomic(read_only=True)
+def get_student_charging_schedules(state: dict[str, Any], student_id: str) -> dict[str, dict]:
+    """Read this student's assignments with the same incident flags as SUB-04."""
+    from modules.sub04.service import get_charging_resources
+
+    requests = get_student_charging_requests(state, student_id)
+    request_ids = {row["request_id"] for row in requests}
+    schedules = {}
+    for hub_id in {row["hub_id"] for row in requests}:
+        for schedule in get_charging_resources(state, hub_id)["schedules"]:
+            if (schedule["request_id"] in request_ids
+                    and schedule["status"] in ("CONFIRMED", "IN_USE", "COMPLETED")):
+                schedules[schedule["request_id"]] = schedule
+    return schedules
 
 
 @atomic

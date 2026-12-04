@@ -18,14 +18,12 @@ from shared.enums import (
     VEHICLE_UNAVAILABLE,
 )
 from shared.state import (
+    MIN_OPERATING_BATTERY_LEVEL,
     atomic,
     available_vehicle,
     free_spaces,
     get_state,
 )
-
-MIN_OPERATING_BATTERY_LEVEL = 20
-
 
 def _now() -> datetime:
     return datetime.now().astimezone()

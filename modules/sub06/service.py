@@ -66,97 +66,6 @@ def get_available_scenarios() -> list[dict[str, str]]:
     return [dict(scenario) for scenario in SCENARIOS]
 
 
-def _apply_live_sensor_inventory(
-    copied: dict[str, Any], operational_state: dict[str, Any]
-) -> None:
-    """Use the same GBFS/Plug inventory shown in Student and Operator views."""
-    from modules.sensors.service import get_hub_summaries, _latest_sensor_snapshots
-
-    sensor_summaries = get_hub_summaries(operational_state)
-    snapshots = _latest_sensor_snapshots(operational_state)
-    gbfs = snapshots.get("GBFS", {})
-    plug = snapshots.get("Plug Charging", {})
-    gbfs_entities = [
-        row for row in gbfs.get("entities", [])
-        if row.get("entity_type") == "vehicle" and row.get("hub_id")
-    ]
-    plug_entities = [
-        row for row in plug.get("entities", [])
-        if row.get("entity_type") == "charging_point" and row.get("hub_id")
-    ]
-
-    if gbfs_entities:
-        vehicles = []
-        for row in gbfs_entities:
-            metrics = row.get("metrics", {})
-            raw_status = str(metrics.get("vehicle_status", "UNAVAILABLE")).upper()
-            status = raw_status if raw_status in {"AVAILABLE", "RESERVED", "UNAVAILABLE"} else "UNAVAILABLE"
-            battery = metrics.get("battery_level", 0)
-            try:
-                battery = max(0, min(100, round(float(battery))))
-            except (TypeError, ValueError):
-                battery = 0
-            source_id = str(row.get("source_entity_id") or "unknown")
-            vehicles.append({
-                "vehicle_id": f"GBFS-{row['hub_id']}-{source_id}",
-                "hub_id": row["hub_id"],
-                "vehicle_type": "ELECTRIC_BICYCLE",
-                "status": status,
-                "battery_level": battery,
-                "incident_blocked": False,
-                "telemetry_source": "GBFS",
-                "source_entity_id": source_id,
-                "source_hub_id": row.get("source_hub_id"),
-            })
-        from modules.sensors.service import get_operational_vehicle_metrics
-
-        metrics_by_hub = get_operational_vehicle_metrics()
-        for hub_id, metrics in metrics_by_hub.items():
-            available = [v for v in vehicles if v["hub_id"] == hub_id and v["status"] == "AVAILABLE"]
-            local_available = int(metrics.get("available_vehicles", len(available)))
-            for vehicle in available[local_available:]:
-                vehicle["status"] = "RESERVED"
-                vehicle["locally_reserved"] = True
-        copied["vehicles"] = vehicles
-
-    if plug_entities:
-        points = []
-        for row in plug_entities:
-            metrics = row.get("metrics", {})
-            raw_status = str(metrics.get("connector_status", "UNKNOWN")).upper()
-            status = raw_status if raw_status in {"AVAILABLE", "IN_USE", "UNAVAILABLE", "RESERVED"} else "UNAVAILABLE"
-            received_at = str(row.get("received_at") or plug.get("captured_at") or "")
-            if received_at.endswith("Z"):
-                received_at = received_at[:-1] + "+00:00"
-            source_id = str(row.get("source_entity_id") or "unknown")
-            source_hub = str(row.get("source_hub_id") or "unknown")
-            try:
-                power_kw = max(0.0, float(metrics.get("rated_power", 0) or 0))
-            except (TypeError, ValueError):
-                power_kw = 0.0
-            points.append({
-                "charging_point_id": f"PLUG-{row['hub_id']}-{source_hub}-{source_id}",
-                "hub_id": row["hub_id"],
-                "status": status,
-                "power_kw": power_kw,
-                "data_validity": "VALID",
-                "data_updated_at": received_at or None,
-                "incident_blocked": False,
-                "allocation_blocked": False,
-                "telemetry_source": "Plug Charging",
-                "source_entity_id": source_id,
-                "source_hub_id": row.get("source_hub_id"),
-            })
-        from modules.sensors.service import get_operational_charger_metrics
-
-        metrics_by_hub = get_operational_charger_metrics()
-        for hub_id, metrics in metrics_by_hub.items():
-            available = [p for p in points if p["hub_id"] == hub_id and p["status"] == "AVAILABLE"]
-            local_available = int(metrics.get("available_connectors", len(available)))
-            for point in available[local_available:]:
-                point["status"] = "RESERVED"
-                point["locally_reserved"] = True
-        copied["charging_points"] = points
 
 @atomic(read_only=True)
 def get_network_snapshot(
@@ -181,8 +90,6 @@ def get_network_snapshot(
         if not all(isinstance(row, dict) for row in value):
             raise SimulationInputError(f"Dữ liệu {key} chứa bản ghi sai cấu trúc.")
         copied[key] = deepcopy(value)
-
-    _apply_live_sensor_inventory(copied, operational_state)
 
     captured = (captured_at or datetime.now()).astimezone()
     from modules.sub01.service import expire_pending_reservations

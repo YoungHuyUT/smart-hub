@@ -8,7 +8,6 @@ import inspect
 import streamlit as st
 
 from modules.sub03 import service as sub03_service
-from modules.sensors import service as sensor_service
 from shared.enums import (
     CHARGING_REQUEST_CONFIRMED,
     CHARGING_REQUEST_PENDING,
@@ -552,84 +551,6 @@ def render(state: dict, current_user: dict) -> None:
             unsafe_allow_html=True,
         )
 
-        spaces = sub03_service.get_parking_spaces_by_hub(state, selected_hub_id)
-        avail_spaces = [s for s in spaces if s["effective_status"] == PARKING_AVAILABLE]
-
-        st.markdown(
-            f"""
-            <div class="s3-hub-summary" style="padding:12px 14px;">
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                    <div>
-                        <div style="font-size:0.65rem;font-weight:700;color:#64748B;">BÃI ĐỖ XE ĐÃ CHỌN</div>
-                        <div style="font-size:0.92rem;font-weight:800;color:#0F172A;">{escape(selected_hub_name)}</div>
-                    </div>
-                    <span style="background:#DCFCE7;color:#15803D;font-size:0.68rem;font-weight:800;padding:3px 10px;border-radius:999px;white-space:nowrap;">
-                        Còn {len(avail_spaces)} chỗ trống
-                    </span>
-                </div>
-            </div>
-            <div style="display:flex;justify-content:space-between;align-items:center;margin:12px 0 8px 0;">
-                <span class="s3-sec-hdr" style="margin:0;">SƠ ĐỒ BÃI ĐỖ XE</span>
-                <div class="s3-legend">
-                    <span><b style="color:#8CE600;">●</b> Đang chọn</span>
-                    <span><b style="color:#94A3B8;">○</b> Trống</span>
-                    <span><b style="color:#CBD5E1;">●</b> Đã kín</span>
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-        parking_metric = sensor_service.get_operational_parking_metrics().get(selected_hub_id, {})
-        if parking_metric.get("source") == "GBFS":
-            st.caption(
-                f"Dock trống / tổng dock theo GBFS (đã scale) · {parking_metric['available_spaces']}/"
-                f"{parking_metric['parking_total']} · GBFS chỉ cung cấp số tổng hợp, không có trạng thái từng ô."
-            )
-        else:
-            st.caption("Sơ đồ dùng số chỗ cố định theo cấu hình Hub; GBFS hiện không có dock telemetry cho Hub này.")
-
-        if not avail_spaces:
-            st.warning("Hiện bãi đỗ tại trạm này đã kín chỗ.")
-            return
-
-        display_spaces = spaces[:6]
-        disp_avail_ids = [s["space_id"] for s in display_spaces if s["effective_status"] == PARKING_AVAILABLE]
-        fallback_pool = disp_avail_ids or [s["space_id"] for s in avail_spaces]
-        if st.session_state.get("s3_pk_chosen_slot") not in fallback_pool:
-            st.session_state["s3_pk_chosen_slot"] = (
-                fallback_pool[2] if len(fallback_pool) >= 3 else fallback_pool[0]
-            )
-        chosen_slot = st.session_state["s3_pk_chosen_slot"]
-
-        slot_label_map: dict[str, str] = {}
-        for r_idx in range(0, len(display_spaces), 3):
-            cols = st.columns(3)
-            for offset, (col, sp) in enumerate(zip(cols, display_spaces[r_idx : r_idx + 3])):
-                idx = r_idx + offset + 1
-                sid = sp["space_id"]
-                p_code = _format_slot_code(sid, idx)
-                slot_label_map[sid] = p_code
-
-                is_avail = sp["effective_status"] == PARKING_AVAILABLE
-                is_sel = sid == chosen_slot
-                if is_sel:
-                    prefix, lbl = "on", "Đang chọn"
-                elif is_avail:
-                    prefix, lbl = "av", "Trống"
-                else:
-                    prefix, lbl = "bz", "Đã kín"
-
-                if col.button(
-                    f"**{p_code}**\n\n{lbl}",
-                    key=f"s3_sl_{prefix}_{sid}",
-                    disabled=not is_avail,
-                    **_FULL,
-                ):
-                    if is_avail and not is_sel:
-                        st.session_state["s3_pk_chosen_slot"] = sid
-                        st.rerun()
-
         now = datetime.now().astimezone()
         default_day = now.date() if now.time() < time(22) else now.date() + timedelta(days=1)
         day = st.date_input("Ngày muốn gửi xe", value=default_day, min_value=now.date(), key="s3_pk_day")
@@ -667,15 +588,89 @@ def render(state: dict, current_user: dict) -> None:
             st.warning("Ngày đã chọn đã hết ca gửi xe. Vui lòng chọn ngày khác.")
             return
 
-        st.session_state.setdefault("s3_pk_plate_val", "59-M1 123.45")
-        with st.expander(f"Biển số xe cá nhân: {st.session_state['s3_pk_plate_val']}"):
-            st.session_state["s3_pk_plate_val"] = st.text_input(
-                "Nhập biển số xe",
-                value=st.session_state["s3_pk_plate_val"],
-                key="s3_pk_plate_input",
-            )
-
         start, end = windows[sel_shift]
+        spaces = sub03_service.get_parking_spaces_by_hub(
+            state, selected_hub_id, start=start, end=end
+        )
+        avail_spaces = [s for s in spaces if s["effective_status"] == PARKING_AVAILABLE]
+
+        st.markdown(
+            f"""
+            <div class="s3-hub-summary" style="padding:12px 14px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                    <div>
+                        <div style="font-size:0.65rem;font-weight:700;color:#64748B;">BÃI ĐỖ XE ĐÃ CHỌN</div>
+                        <div style="font-size:0.92rem;font-weight:800;color:#0F172A;">{escape(selected_hub_name)}</div>
+                    </div>
+                    <span style="background:#DCFCE7;color:#15803D;font-size:0.68rem;font-weight:800;padding:3px 10px;border-radius:999px;white-space:nowrap;">
+                        Còn {len(avail_spaces)} chỗ trống
+                    </span>
+                </div>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin:12px 0 8px 0;">
+                <span class="s3-sec-hdr" style="margin:0;">SƠ ĐỒ BÃI ĐỖ XE</span>
+                <div class="s3-legend">
+                    <span><b style="color:#8CE600;">●</b> Đang chọn</span>
+                    <span><b style="color:#94A3B8;">○</b> Trống</span>
+                    <span><b style="color:#CBD5E1;">●</b> Đã kín</span>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        if not avail_spaces:
+            st.warning("Ca đã chọn không còn ô đỗ. Hãy đổi ca hoặc trạm.")
+            return
+
+        show_all = st.checkbox("Hiện tất cả ô đỗ", key="s3_pk_show_all")
+        display_spaces = spaces if show_all or not any(
+            space["effective_status"] == PARKING_AVAILABLE for space in spaces[:6]
+        ) else spaces[:6]
+        disp_avail_ids = [s["space_id"] for s in display_spaces if s["effective_status"] == PARKING_AVAILABLE]
+        fallback_pool = disp_avail_ids or [s["space_id"] for s in avail_spaces]
+        if st.session_state.get("s3_pk_chosen_slot") not in fallback_pool:
+            st.session_state["s3_pk_chosen_slot"] = (
+                fallback_pool[2] if len(fallback_pool) >= 3 else fallback_pool[0]
+            )
+        chosen_slot = st.session_state["s3_pk_chosen_slot"]
+
+        slot_label_map: dict[str, str] = {}
+        for r_idx in range(0, len(display_spaces), 3):
+            cols = st.columns(3)
+            for offset, (col, sp) in enumerate(zip(cols, display_spaces[r_idx : r_idx + 3])):
+                idx = r_idx + offset + 1
+                sid = sp["space_id"]
+                p_code = _format_slot_code(sid, idx)
+                slot_label_map[sid] = p_code
+
+                is_avail = sp["effective_status"] == PARKING_AVAILABLE
+                is_sel = sid == chosen_slot
+                if is_sel:
+                    prefix, lbl = "on", "Đang chọn"
+                elif is_avail:
+                    prefix, lbl = "av", "Trống"
+                else:
+                    prefix, lbl = "bz", "Đã kín"
+                if sp["has_charger"]:
+                    lbl += " · Có sạc"
+
+                if col.button(
+                    f"**{p_code}**\n\n{lbl}",
+                    key=f"s3_sl_{prefix}_{sid}",
+                    disabled=not is_avail,
+                    **_FULL,
+                ):
+                    if is_avail and not is_sel:
+                        st.session_state["s3_pk_chosen_slot"] = sid
+                        st.rerun()
+
+        st.session_state["s3_pk_plate_val"] = st.text_input(
+            "Biển số xe cá nhân",
+            value=st.session_state.get("s3_pk_plate_val", ""),
+            key="s3_pk_plate_input",
+        )
+
         chosen_p_code = slot_label_map.get(chosen_slot, _format_slot_code(chosen_slot, 1))
 
         st.markdown(
@@ -711,7 +706,7 @@ def render(state: dict, current_user: dict) -> None:
                 active_hold = sub03_service.get_active_hold_for_student(state, student_id)
                 if active_hold is not None:
                     sub03_service.release_temporary_hold(state, active_hold["hold_id"], student_id)
-                hold = sub03_service.create_temporary_hold(state, chosen_slot, student_id)
+                hold = sub03_service.create_temporary_hold(state, chosen_slot, student_id, start=start, end=end)
                 reservation = sub03_service.confirm_parking_reservation(
                     state=state,
                     hold_id=hold["hold_id"],
@@ -828,6 +823,22 @@ def render(state: dict, current_user: dict) -> None:
 
         st.caption("Trụ khả dụng theo khung giờ là thông tin tham khảo. Operator xác nhận phân bổ khi lập lịch.")
 
+        if slot["reservation_id"]:
+            reservation = next(
+                row for row in state["parking_reservations"]
+                if row["reservation_id"] == slot["reservation_id"]
+            )
+            license_plate = reservation["license_plate"]
+            st.caption(f"Dùng phiếu đỗ {reservation['reservation_id']} · Biển số {license_plate}")
+        else:
+            license_plate = st.text_input(
+                "Biển số xe cá nhân",
+                value=st.session_state.get("s3_pk_plate_val", ""),
+                key="s3_cg_plate_input",
+            ).strip()
+            st.session_state["s3_pk_plate_val"] = license_plate
+            st.caption("Khi gửi yêu cầu, hệ thống sẽ giữ kèm một ô đỗ có sạc cho xe này.")
+
         st.session_state.setdefault("s3_cg_cur_val", 30)
         st.session_state.setdefault("s3_cg_tgt_val", 85)
         with st.expander(f"Tùy chỉnh mức pin sạc ({st.session_state['s3_cg_cur_val']}% → {st.session_state['s3_cg_tgt_val']}%)"):
@@ -868,7 +879,7 @@ def render(state: dict, current_user: dict) -> None:
             try:
                 sub03_service.request_charging_at_hub(
                     state, student_id, selected_hub_id,
-                    st.session_state.get("s3_pk_plate_val", "59-M1 123.45"),
+                    license_plate,
                     slot["start"].isoformat(), slot["end"].isoformat(),
                     int(st.session_state["s3_cg_cur_val"]), int(st.session_state["s3_cg_tgt_val"]),
                     preferred_point_id=chosen_point_id,
@@ -991,11 +1002,7 @@ def render(state: dict, current_user: dict) -> None:
                         else:
                             st.error(msg)
 
-            assigned_schedules = {
-                schedule["request_id"]: schedule
-                for schedule in state["charging_schedules"]
-                if schedule["status"] in ("CONFIRMED", "IN_USE", "COMPLETED")
-            }
+            assigned_schedules = sub03_service.get_student_charging_schedules(state, student_id)
             for req in my_reqs:
                 st.markdown(
                     f"**{req['request_id']}** · Ô `{req['space_id']}` — **{req['status']}** "
@@ -1003,7 +1010,14 @@ def render(state: dict, current_user: dict) -> None:
                 )
                 schedule = assigned_schedules.get(req["request_id"])
                 if schedule:
-                    st.caption(f"Trụ đã phân bổ · {charging_point_label(schedule['charging_point_id'])}")
+                    point = charging_point_label(schedule["charging_point_id"])
+                    if schedule["needs_reschedule"]:
+                        if schedule["status"] == "IN_USE":
+                            st.warning(f"Phiên sạc tại {point} đang bị ảnh hưởng. Vui lòng liên hệ Operator.")
+                        else:
+                            st.warning(f"{point} đang không khả dụng. Chờ Operator xác nhận trụ thay thế.")
+                    else:
+                        st.caption(f"Trụ đã phân bổ · {point}")
                     st.caption(_format_booking_window(schedule["start_time"], schedule["end_time"]))
                 elif req["status"] == CHARGING_REQUEST_PENDING and req.get("preferred_charging_point_id"):
                     st.caption(f"Trụ ưu tiên · {charging_point_label(req['preferred_charging_point_id'])}")
