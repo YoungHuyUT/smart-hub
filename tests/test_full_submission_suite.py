@@ -189,21 +189,21 @@ class FullSubmissionSuiteTests(unittest.TestCase):
     # ------------------------------------------------------------------
     # SUB-03: TC-SUB03-001..005 & Same-Minute Clock-Drift Resilience
     # ------------------------------------------------------------------
-    def test_sub03_private_ev_hold_checkin_charging_and_non_charger_rejection(self) -> None:
+    def test_sub03_student_hold_checkin_charging_and_non_charger_rejection(self) -> None:
         now = datetime.now().astimezone()
         # Simulate user opening form 2 minutes ago so start_time HH:MM is slightly in the past today
         start_hhmm = (now - timedelta(minutes=2)).strftime("%H:%M")
         end_hhmm = (now + timedelta(hours=2)).strftime("%H:%M")
 
-        hold = sub03.create_temporary_hold(self.state, "PS-001", "PSTU-001", now=now)
+        hold = sub03.create_temporary_hold(self.state, "PS-001", "STU-001", now=now)
         prsv = sub03.confirm_parking_reservation(
-            self.state, hold["hold_id"], "PSTU-001", "59-X3 888.88", start_hhmm, end_hhmm, now=now
+            self.state, hold["hold_id"], "STU-001", "59-X3 888.88", start_hhmm, end_hhmm, now=now
         )
         self.assertEqual(prsv["status"], "RESERVED")
 
         # TC-SUB03-004: charger-equipped space creates PENDING ChargingRequest and can be scheduled
         creq = sub03.create_charging_request(
-            self.state, prsv["reservation_id"], "PSTU-001", 25, 85, end_hhmm
+            self.state, prsv["reservation_id"], "STU-001", 25, 85, end_hhmm
         )
         self.assertEqual(creq["status"], "PENDING")
         prop = sub04.propose_charging_schedule(self.state, creq["request_id"])
@@ -211,25 +211,25 @@ class FullSubmissionSuiteTests(unittest.TestCase):
         self.assertEqual(conf["status"], "CONFIRMED")
 
         # TC-SUB03-003: check-in -> start charging -> check-out blocked while IN_USE -> finish -> check-out
-        ok_ci, _ = sub03.check_in_vehicle(self.state, prsv["reservation_id"], "PSTU-001")
+        ok_ci, _ = sub03.check_in_vehicle(self.state, prsv["reservation_id"], "STU-001")
         self.assertTrue(ok_ci)
         self.state["charging_schedules"][0]["start_time"] = (now - timedelta(seconds=5)).isoformat(timespec="seconds")
         sub04.update_charging_progress(self.state, conf["schedule_id"], 50)
-        ok_co_early, _ = sub03.check_out_vehicle(self.state, prsv["reservation_id"], "PSTU-001")
+        ok_co_early, _ = sub03.check_out_vehicle(self.state, prsv["reservation_id"], "STU-001")
         self.assertFalse(ok_co_early)
         sub04.update_charging_progress(self.state, conf["schedule_id"], 100)
-        ok_co, _ = sub03.check_out_vehicle(self.state, prsv["reservation_id"], "PSTU-001")
+        ok_co, _ = sub03.check_out_vehicle(self.state, prsv["reservation_id"], "STU-001")
         self.assertTrue(ok_co)
         self.assertEqual(prsv["status"], "COMPLETED")
 
         # TC-SUB03-005: non-charger space PS-002 (local_index=1, has_charger=False) rejects charging request
-        hold2 = sub03.create_temporary_hold(self.state, "PS-002", "PSTU-001", now=now)
+        hold2 = sub03.create_temporary_hold(self.state, "PS-002", "STU-001", now=now)
         prsv2 = sub03.confirm_parking_reservation(
-            self.state, hold2["hold_id"], "PSTU-001", "59-X3 999.99", start_hhmm, end_hhmm, now=now
+            self.state, hold2["hold_id"], "STU-001", "59-X3 999.99", start_hhmm, end_hhmm, now=now
         )
         with self.assertRaises(ValueError):
             sub03.create_charging_request(
-                self.state, prsv2["reservation_id"], "PSTU-001", 25, 85, end_hhmm
+                self.state, prsv2["reservation_id"], "STU-001", 25, 85, end_hhmm
             )
 
     # ------------------------------------------------------------------

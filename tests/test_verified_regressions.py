@@ -45,10 +45,10 @@ class ChargingAndParkingRegressions(unittest.TestCase):
         return vehicle, request, self.state["charging_schedules"][0]
 
     def private_reservation(self, start=None):
-        hold = parking.create_temporary_hold(self.state, "PS-001", "PSTU-001")
+        hold = parking.create_temporary_hold(self.state, "PS-001", "STU-001")
         arrival = start or self.now
         return parking.confirm_parking_reservation(
-            self.state, hold["hold_id"], "PSTU-001", "59-A1 12345",
+            self.state, hold["hold_id"], "STU-001", "59-A1 12345",
             arrival.isoformat(), self.end.isoformat(),
         )
 
@@ -118,13 +118,13 @@ class ChargingAndParkingRegressions(unittest.TestCase):
         self.assertTrue(point["incident_blocked"])
 
     def test_confirming_parking_hold_is_idempotent(self):
-        hold = parking.create_temporary_hold(self.state, "PS-001", "PSTU-001")
+        hold = parking.create_temporary_hold(self.state, "PS-001", "STU-001")
         first = parking.confirm_parking_reservation(
-            self.state, hold["hold_id"], "PSTU-001", "59-A1 12345",
+            self.state, hold["hold_id"], "STU-001", "59-A1 12345",
             self.now.isoformat(), self.end.isoformat(),
         )
         replay = parking.confirm_parking_reservation(
-            self.state, hold["hold_id"], "PSTU-001", "59-A1 12345",
+            self.state, hold["hold_id"], "STU-001", "59-A1 12345",
             self.now.isoformat(), self.end.isoformat(),
         )
         self.assertEqual(first["reservation_id"], replay["reservation_id"])
@@ -157,29 +157,29 @@ class ChargingAndParkingRegressions(unittest.TestCase):
     def test_check_in_accepts_only_the_booked_window(self):
         arrival = self.now + timedelta(hours=1)
         prsv = self.private_reservation(arrival)
-        self.assertFalse(parking.check_in_vehicle(self.state, prsv["reservation_id"], "PSTU-001")[0])
+        self.assertFalse(parking.check_in_vehicle(self.state, prsv["reservation_id"], "STU-001")[0])
         self.now = arrival
-        self.assertTrue(parking.check_in_vehicle(self.state, prsv["reservation_id"], "PSTU-001")[0])
+        self.assertTrue(parking.check_in_vehicle(self.state, prsv["reservation_id"], "STU-001")[0])
 
     def test_unused_parking_reservation_expires_and_releases_space_and_schedule(self):
         prsv = self.private_reservation()
         request = parking.create_charging_request(
-            self.state, prsv["reservation_id"], "PSTU-001", 22, 80, self.end.isoformat()
+            self.state, prsv["reservation_id"], "STU-001", 22, 80, self.end.isoformat()
         )
         draft = charging.propose_charging_schedule(self.state, request["request_id"])
         charging.confirm_charging_schedule(self.state, draft["schedule_id"])
         self.now = self.end
-        self.assertFalse(parking.check_in_vehicle(self.state, prsv["reservation_id"], "PSTU-001")[0])
+        self.assertFalse(parking.check_in_vehicle(self.state, prsv["reservation_id"], "STU-001")[0])
         self.assertEqual(prsv["status"], "EXPIRED")
         self.assertEqual(self.state["charging_schedules"][0]["status"], "EXPIRED")
         self.assertEqual(request["status"], "CANCELLED")
         self.assertEqual(self.state["parking_spaces"][0]["status"], "AVAILABLE")
-        self.assertFalse(parking.cancel_parking_reservation(self.state, prsv["reservation_id"], "PSTU-001")[0])
+        self.assertFalse(parking.cancel_parking_reservation(self.state, prsv["reservation_id"], "STU-001")[0])
 
     def test_blocked_parking_rejects_propose_and_confirmation(self):
         prsv = self.private_reservation()
         request = parking.create_charging_request(
-            self.state, prsv["reservation_id"], "PSTU-001", 22, 80, self.end.isoformat()
+            self.state, prsv["reservation_id"], "STU-001", 22, 80, self.end.isoformat()
         )
         draft = charging.propose_charging_schedule(self.state, request["request_id"])
         operations.create_or_update_incident(prsv["space_id"], "Ô đỗ bị khóa", "HIGH")

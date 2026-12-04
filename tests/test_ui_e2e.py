@@ -219,11 +219,11 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         self.assertIsNotNone(app.time_input(key="sub04_monitor_from"))
         self.assertIn("Đỉnh công suất đã phân bổ", [metric.label for metric in app.metric])
 
-    def test_private_ev_mobile_parking_charging_and_operator_dispatch_reschedule(self) -> None:
+    def test_student_mobile_parking_charging_and_operator_dispatch_reschedule(self) -> None:
         from streamlit.testing.v1 import AppTest
 
         app = AppTest.from_file(APP_PATH, default_timeout=30).run()
-        self._login(app, "pstudent")
+        self._login(app, "student")
 
         # Exercise the same full-day parking booking and charging slot regardless of the server hour.
         day = datetime.now().astimezone().date() + timedelta(days=1)
@@ -244,12 +244,19 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertTrue(any("Trạm ĐH Bách Khoa (CS2)" in row.value for row in app.markdown))
         self.assertIn("Trụ #09", app.button(key="s3_cp_on_CP-009").label)
+        self.assertIn("Đã chọn", app.button(key="s3_cp_on_CP-009").label)
+        self.assertEqual(sum(button.label == "Đổi trạm" for button in app.button), 1)
         app.button(key="s3_cg_confirm").click().run()
         self.assertFalse(app.exception)
         self.assertEqual(len(get_state()["charging_requests"]), 1)
         self.assertEqual(len(get_state()["parking_reservations"]), 1)
         self.assertTrue(any("Trụ #09" in row.value for row in app.markdown))
         app.button(key="s3_cs_home").click().run()
+        app.button(key="s3_svc_open_charging").click().run()
+        self.assertEqual(sum(button.label == "Đổi trạm" for button in app.button), 1)
+        app.button(key="s3_cg_switch_hub").click().run()
+        self.assertEqual(app.session_state["s3_selected_hub"], "HUB-04")
+        app.button(key="s3_cg_back").click().run()
 
         # Switch to Operator: Dispatch 1 bike & complete arrival; confirm schedule then replace broken point
         app.button(key="mob_nav_profile").click().run()
@@ -268,7 +275,7 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertEqual(get_state()["dispatch_orders"][0]["status"], "COMPLETED")
 
-        # Schedule private EV charging at HUB-03, report incident on assigned charger, then replace point
+        # Schedule student parking charging at HUB-03, report an incident, then replace the charger
         app.button(key="operator_nav_button_schedule").click().run()
         app.selectbox(key="sub04_selected_hub").set_value("HUB-03").run()
         creq_id = get_state()["charging_requests"][0]["request_id"]
@@ -302,7 +309,7 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         self.assertEqual(get_state()["charging_schedules"][0]["charging_point_id"], "CP-010")
 
         app.button(key="operator_sign_out").click().run()
-        self._login(app, "pstudent")
+        self._login(app, "student")
         app.button(key="mob_nav_profile").click().run()
         self.assertTrue(any("Trần Yến Linh" in row.value for row in app.markdown))
         app.button(key="mob_nav_parking").click().run()
@@ -406,7 +413,7 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
 
         with patch("modules.sub03.ui.datetime", FixedClock), patch("modules.sub03.service._now", return_value=now):
             app = AppTest.from_file(APP_PATH, default_timeout=30).run()
-            self._login(app, "pstudent")
+            self._login(app, "student")
             app.button(key="mob_nav_parking").click().run()
             app.button(key="s3_svc_open_parking").click().run()
             self.assertTrue(app.button(key="s3_sh_off_0").disabled)
@@ -436,7 +443,7 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
                 space["status"] = "RESERVED"
 
         app = AppTest.from_file(APP_PATH, default_timeout=30).run()
-        self._login(app, "pstudent")
+        self._login(app, "student")
         app.button(key="mob_nav_parking").click().run()
         app.button(key="s3_main_hub_off_HUB-01").click().run()
         app.button(key="s3_svc_open_charging").click().run()
@@ -452,7 +459,7 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         from streamlit.testing.v1 import AppTest
 
         app = AppTest.from_file(APP_PATH, default_timeout=30).run()
-        self._login(app, "pstudent")
+        self._login(app, "student")
         app.button(key="mob_nav_parking").click().run()
         app.button(key="s3_svc_open_charging").click().run()
         app.number_input(key="s3_cg_cur_bat").set_value(95).run()

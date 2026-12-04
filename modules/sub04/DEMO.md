@@ -5,7 +5,7 @@ Chạy ứng dụng theo [README](../../README.md). Các vai trò dùng chung m�
 ## Chuẩn bị yêu cầu
 
 - Với xe dùng chung, trả xe có pin dưới 20% bằng tài khoản `student`. Sau đó dùng tài khoản `operator` bổ sung giờ cần xe trong màn **Ưu tiên yêu cầu sạc**.
-- Với xe cá nhân, dùng tài khoản `pstudent` đăng ký ô có hỗ trợ sạc ở **Đỗ & Sạc**. Đặt giờ sạc nằm trong giờ đỗ, rồi check-in khi ca bắt đầu. Ghi lại mã yêu cầu và tên Hub.
+- Với luồng đỗ xe và sạc trong **Đỗ & Sạc**, dùng tài khoản `student` đăng ký ô có hỗ trợ sạc. Đặt giờ sạc nằm trong giờ đỗ, rồi check-in khi ca bắt đầu. Ghi lại mã yêu cầu và tên Hub.
 
 ## UC-08 · Công suất và tài nguyên
 

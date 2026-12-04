@@ -21,7 +21,7 @@ from shared.enums import (
     CHARGING_REQUEST_CONFIRMED,
     CHARGING_REQUEST_PENDING,
 )
-from shared.state import STATE_LOCK as _LOCK, hub_connection_validity, hub_validity, point_validity
+from shared.state import STATE_LOCK as _LOCK, atomic, hub_connection_validity, hub_validity, point_validity
 
 ACTIVE = ("CONFIRMED", "IN_USE")
 PRIORITY_BATTERY_THRESHOLD = 30
@@ -85,12 +85,14 @@ def _number(value, label):
         raise ValueError(f"Thiếu hoặc sai {label}.") from None
 
 
+@atomic(read_only=True)
 def receive_charging_request(state, request_id):
     """Acknowledge an existing SUB-03 record without duplicating it."""
     with _LOCK:
         return _find(state["charging_requests"], "request_id", request_id).copy()
 
 
+@atomic
 def receive_shared_vehicle_charging_need(state, vehicle_id, battery_level, departure_time=None):
     """SUB-02 return hook. A retry reuses the outstanding need for this vehicle."""
     with _LOCK:
@@ -139,6 +141,7 @@ def describe_priority_reason(req: dict) -> str:
     return "Giờ dùng gần + FIFO" if has_dep else "Gửi yêu cầu sớm (FIFO)"
 
 
+@atomic(read_only=True)
 def get_pending_charging_requests(state, hub_id=None):
     with _LOCK:
         return [
@@ -149,6 +152,7 @@ def get_pending_charging_requests(state, hub_id=None):
         ]
 
 
+@atomic(read_only=True)
 def prioritize_charging_requests(state, hub_id):
     ranked, incomplete = [], []
     hub = next((h for h in state.get("hubs", []) if h.get("hub_id") == hub_id), None)
@@ -185,7 +189,15 @@ def prioritize_charging_requests(state, hub_id):
 
 
 def _hub_points(state, hub_id):
-    return [p for p in state["charging_points"] if p["hub_id"] == hub_id]
+    points = sorted(
+        (p for p in state["charging_points"] if p["hub_id"] == hub_id),
+        key=lambda point: point["charging_point_id"],
+    )
+    from modules.sensors.service import get_operational_charger_metrics
+    metric = get_operational_charger_metrics().get(hub_id, {})
+    if metric.get("source") == "Plug Charging":
+        return points[:int(metric["connector_total"])]
+    return points
 
 
 def _capacity(state, hub_id):
@@ -329,14 +341,20 @@ def _check_point(state, req, point, start, end, starting_schedule=None):
     return power
 
 
+@atomic(read_only=True)
 def get_reference_point_ids(state, hub_id, start, end):
     """List points usable for one request in this window, without holding them."""
     with _LOCK:
         hub = _find(state["hubs"], "hub_id", hub_id)
         if hub_connection_validity(hub, _now()) != "VALID":
             return []
+        candidates = sorted(_hub_points(state, hub_id), key=lambda point: point["charging_point_id"])
+        from modules.sensors.service import get_operational_charger_metrics
+        metric = get_operational_charger_metrics().get(hub_id, {})
+        if metric.get("source") == "Plug Charging":
+            candidates = candidates[:int(metric["connector_total"])]
         points = []
-        for point in _hub_points(state, hub_id):
+        for point in candidates:
             try:
                 _check_point(state, {"hub_id": hub_id}, point, start, end)
             except ValueError:
@@ -370,6 +388,7 @@ def _candidate(state, req, start=None, end=None, point_id=None, allow_current_mi
     raise ValueError(" ".join(dict.fromkeys(reasons)) or "Không có trụ phù hợp tại Hub.")
 
 
+@atomic
 def propose_charging_schedule(state, request_id, start_time=None, end_time=None, point_id=None):
     """Store an operator-reviewable proposal. Proposals do not reserve any power."""
     with _LOCK:
@@ -394,6 +413,7 @@ def propose_charging_schedule(state, request_id, start_time=None, end_time=None,
         return schedule.copy()
 
 
+@atomic
 def confirm_charging_schedule(state, schedule_id, idempotency_key=None):
     with _LOCK:
         s = _find(state["charging_schedules"], "schedule_id", schedule_id)
@@ -439,6 +459,7 @@ def _refresh_point(state, point_id):
         p["status"] = CHARGING_POINT_AVAILABLE
 
 
+@atomic
 def set_charging_point_incident_blocked(state, point_id: str, blocked: bool) -> None:
     point = _find(state["charging_points"], "charging_point_id", point_id)
     if blocked:
@@ -473,6 +494,7 @@ def _close_schedule(state, schedule, status, now):
     _refresh_point(state, schedule["charging_point_id"])
 
 
+@atomic
 def expire_unused_schedules(state, request_id=None):
     """Release elapsed allocations that never entered an active session."""
     with _LOCK:
@@ -491,6 +513,7 @@ def expire_unused_schedules(state, request_id=None):
         return expired
 
 
+@atomic
 def interrupt_charging_session(state, schedule_id):
     """Close an interrupted session without treating the battery as fully charged."""
     with _LOCK:
@@ -506,6 +529,7 @@ def interrupt_charging_session(state, schedule_id):
         return schedule.copy()
 
 
+@atomic
 def cancel_charging_schedule(state, request_id):
     """Cancel a request before its confirmed allocation begins."""
     with _LOCK:
@@ -537,6 +561,7 @@ def cancel_charging_schedule(state, request_id):
 cancel_charging_request = cancel_charging_schedule
 
 
+@atomic
 def update_charging_progress(state, schedule_id, progress):
     with _LOCK:
         s = _find(state["charging_schedules"], "schedule_id", schedule_id)
@@ -576,9 +601,21 @@ def update_charging_progress(state, schedule_id, progress):
         return s.copy()
 
 
+@atomic(read_only=True)
 def get_charging_resources(state, hub_id):
     with _LOCK:
-        points_by_id = {p["charging_point_id"]: p for p in _hub_points(state, hub_id)}
+        point_rows = _hub_points(state, hub_id)
+        scheduled_point_ids = {
+            schedule.get("charging_point_id") for schedule in state.get("charging_schedules", [])
+            if schedule.get("hub_id") == hub_id and schedule.get("status") in ACTIVE
+        }
+        point_rows.extend(
+            point for point in state["charging_points"]
+            if point.get("hub_id") == hub_id
+            and point.get("charging_point_id") in scheduled_point_ids
+            and point not in point_rows
+        )
+        points_by_id = {p["charging_point_id"]: p for p in point_rows}
         reqs_by_id = {r["request_id"]: r for r in _requests(state)}
         schedules = []
         for s in state["charging_schedules"]:
@@ -613,12 +650,14 @@ def get_charging_resources(state, hub_id):
         )
 
 
+@atomic(read_only=True)
 def preview_charging_schedule(state, request_id):
     """Preview the default window without changing the queue or allocating a point."""
     with _LOCK:
         return _candidate(state, _find(_requests(state), "request_id", request_id))
 
 
+@atomic
 def set_shared_departure(state, request_id, departure):
     with _LOCK:
         req = _find(state.get("shared_charging_requests", []), "request_id", request_id)
@@ -630,6 +669,7 @@ def set_shared_departure(state, request_id, departure):
         req["departure_time"] = value.isoformat(timespec="seconds")
 
 
+@atomic
 def replace_charging_point(state, schedule_id, confirm=False):
     """Keep the original allocation until the reviewed replacement is confirmed (FR-04-14)."""
     with _LOCK:
@@ -669,6 +709,7 @@ def replace_charging_point(state, schedule_id, confirm=False):
         raise ValueError("Chưa có trụ thay thế đủ điều kiện trong khung giờ này.")
 
 
+@atomic
 def propose_queue(state, hub_id):
     """Reserve candidates in a private planning copy, then publish draft rows only."""
     with _LOCK:
@@ -698,6 +739,7 @@ def propose_queue(state, hub_id):
         return drafts, waiting
 
 
+@atomic
 def confirm_charging_plan(state, drafts, idempotency_key):
     """Commit all reviewed drafts together after validating them against current allocations."""
     if not drafts or not idempotency_key:
@@ -736,6 +778,7 @@ def confirm_charging_plan(state, drafts, idempotency_key):
         return results
 
 
+@atomic(read_only=True)
 def monitor_window(state, hub_id, start, end):
     with _LOCK:
         start, end = _date(start), _date(end)

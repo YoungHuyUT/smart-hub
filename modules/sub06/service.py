@@ -12,10 +12,9 @@ from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime
 from math import ceil, isfinite
-from threading import RLock
 from typing import Any
 
-from shared.state import atomic, get_sandbox_store, hub_connection_validity, incoming_spaces, point_validity
+from shared.state import atomic, sandbox_atomic, get_sandbox_store, hub_connection_validity, incoming_spaces, point_validity
 
 _SNAPSHOT_TABLES = (
     "hubs", "vehicles", "reservations", "trips", "parking_spaces", "parking_reservations",
@@ -23,7 +22,6 @@ _SNAPSHOT_TABLES = (
     "incidents", "dispatch_orders", "dispatch_space_holds", "temporary_holds",
 )
 
-_SANDBOX_LOCK = RLock()
 _WORKERS = ThreadPoolExecutor(max_workers=2, thread_name_prefix="what-if")
 
 SCENARIOS: tuple[dict[str, str], ...] = (
@@ -68,7 +66,99 @@ def get_available_scenarios() -> list[dict[str, str]]:
     return [dict(scenario) for scenario in SCENARIOS]
 
 
-@atomic
+def _apply_live_sensor_inventory(
+    copied: dict[str, Any], operational_state: dict[str, Any]
+) -> None:
+    """Use the same GBFS/Plug inventory shown in Student and Operator views."""
+    from modules.sensors.service import get_hub_summaries, _latest_sensor_snapshots
+
+    sensor_summaries = get_hub_summaries(operational_state)
+    snapshots = _latest_sensor_snapshots(operational_state)
+    gbfs = snapshots.get("GBFS", {})
+    plug = snapshots.get("Plug Charging", {})
+    gbfs_entities = [
+        row for row in gbfs.get("entities", [])
+        if row.get("entity_type") == "vehicle" and row.get("hub_id")
+    ]
+    plug_entities = [
+        row for row in plug.get("entities", [])
+        if row.get("entity_type") == "charging_point" and row.get("hub_id")
+    ]
+
+    if gbfs_entities:
+        vehicles = []
+        for row in gbfs_entities:
+            metrics = row.get("metrics", {})
+            raw_status = str(metrics.get("vehicle_status", "UNAVAILABLE")).upper()
+            status = raw_status if raw_status in {"AVAILABLE", "RESERVED", "UNAVAILABLE"} else "UNAVAILABLE"
+            battery = metrics.get("battery_level", 0)
+            try:
+                battery = max(0, min(100, round(float(battery))))
+            except (TypeError, ValueError):
+                battery = 0
+            source_id = str(row.get("source_entity_id") or "unknown")
+            vehicles.append({
+                "vehicle_id": f"GBFS-{row['hub_id']}-{source_id}",
+                "hub_id": row["hub_id"],
+                "vehicle_type": "ELECTRIC_BICYCLE",
+                "status": status,
+                "battery_level": battery,
+                "incident_blocked": False,
+                "telemetry_source": "GBFS",
+                "source_entity_id": source_id,
+                "source_hub_id": row.get("source_hub_id"),
+            })
+        from modules.sensors.service import get_operational_vehicle_metrics
+
+        metrics_by_hub = get_operational_vehicle_metrics()
+        for hub_id, metrics in metrics_by_hub.items():
+            available = [v for v in vehicles if v["hub_id"] == hub_id and v["status"] == "AVAILABLE"]
+            local_available = int(metrics.get("available_vehicles", len(available)))
+            for vehicle in available[local_available:]:
+                vehicle["status"] = "RESERVED"
+                vehicle["locally_reserved"] = True
+        copied["vehicles"] = vehicles
+
+    if plug_entities:
+        points = []
+        for row in plug_entities:
+            metrics = row.get("metrics", {})
+            raw_status = str(metrics.get("connector_status", "UNKNOWN")).upper()
+            status = raw_status if raw_status in {"AVAILABLE", "IN_USE", "UNAVAILABLE", "RESERVED"} else "UNAVAILABLE"
+            received_at = str(row.get("received_at") or plug.get("captured_at") or "")
+            if received_at.endswith("Z"):
+                received_at = received_at[:-1] + "+00:00"
+            source_id = str(row.get("source_entity_id") or "unknown")
+            source_hub = str(row.get("source_hub_id") or "unknown")
+            try:
+                power_kw = max(0.0, float(metrics.get("rated_power", 0) or 0))
+            except (TypeError, ValueError):
+                power_kw = 0.0
+            points.append({
+                "charging_point_id": f"PLUG-{row['hub_id']}-{source_hub}-{source_id}",
+                "hub_id": row["hub_id"],
+                "status": status,
+                "power_kw": power_kw,
+                "data_validity": "VALID",
+                "data_updated_at": received_at or None,
+                "incident_blocked": False,
+                "allocation_blocked": False,
+                "telemetry_source": "Plug Charging",
+                "source_entity_id": source_id,
+                "source_hub_id": row.get("source_hub_id"),
+            })
+        from modules.sensors.service import get_operational_charger_metrics
+
+        metrics_by_hub = get_operational_charger_metrics()
+        for hub_id, metrics in metrics_by_hub.items():
+            available = [p for p in points if p["hub_id"] == hub_id and p["status"] == "AVAILABLE"]
+            local_available = int(metrics.get("available_connectors", len(available)))
+            for point in available[local_available:]:
+                point["status"] = "RESERVED"
+                point["locally_reserved"] = True
+        copied["charging_points"] = points
+
+@atomic(read_only=True)
 def get_network_snapshot(
     operational_state: dict[str, Any],
     hub_id: str | None = None,
@@ -91,6 +181,8 @@ def get_network_snapshot(
         if not all(isinstance(row, dict) for row in value):
             raise SimulationInputError(f"Dữ liệu {key} chứa bản ghi sai cấu trúc.")
         copied[key] = deepcopy(value)
+
+    _apply_live_sensor_inventory(copied, operational_state)
 
     captured = (captured_at or datetime.now()).astimezone()
     from modules.sub01.service import expire_pending_reservations
@@ -306,30 +398,33 @@ def validate_scenario_parameters(
     return errors
 
 
+@sandbox_atomic
 def _prepare_session(scenario_id, parameters, snapshot, operator_id):
     errors = validate_scenario_parameters(scenario_id, parameters, snapshot)
     if errors:
         raise SimulationInputError(" ".join(errors))
-    with _SANDBOX_LOCK:
-        sandbox = get_sandbox_store()
-        number = sandbox["next_session_number"]
-        sandbox["next_session_number"] = number + 1
-        session = {
-            "session_id": f"SIM-{number:04d}",
-            "operator_id": operator_id,
-            "scenario_id": scenario_id,
-            "hub_id": snapshot["selected_hub_id"],
-            "created_at": datetime.now().isoformat(timespec="seconds"),
-            "status": "RUNNING",
-        }
-        sandbox["sessions"].append(session)
-        return sandbox, session
+    sandbox = get_sandbox_store()
+    number = sandbox["next_session_number"]
+    sandbox["next_session_number"] = number + 1
+    session = {
+        "session_id": f"SIM-{number:04d}",
+        "operator_id": operator_id,
+        "scenario_id": scenario_id,
+        "hub_id": snapshot["selected_hub_id"],
+        "created_at": datetime.now().isoformat(timespec="seconds"),
+        "status": "RUNNING",
+    }
+    sandbox["sessions"].append(session)
+    return deepcopy(session)
 
 
 def _require_running(session):
-    with _SANDBOX_LOCK:
-        if session["status"] == "CANCELLED":
-            raise CancelledError()
+    current = next(
+        (item for item in get_sandbox_store()["sessions"] if item["session_id"] == session["session_id"]),
+        None,
+    )
+    if current is None or current["status"] == "CANCELLED":
+        raise CancelledError()
 
 
 def _calculate_result(session, scenario_id, parameters, snapshot):
@@ -372,19 +467,32 @@ def _calculate_result(session, scenario_id, parameters, snapshot):
     return result
 
 
-def _execute_session(sandbox, session, scenario_id, parameters, snapshot):
+@sandbox_atomic
+def _commit_simulation_result(session_id: str, result: dict[str, Any]) -> None:
+    sandbox = get_sandbox_store()
+    session = next((item for item in sandbox["sessions"] if item["session_id"] == session_id), None)
+    if session is None or session["status"] == "CANCELLED":
+        raise CancelledError()
+    sandbox["results"].append(deepcopy({k: v for k, v in result.items() if k != "snapshot"}))
+    del sandbox["results"][:-30]
+    session["status"] = "COMPLETED"
+
+
+@sandbox_atomic
+def _mark_simulation_failed(session_id: str) -> None:
+    sandbox = get_sandbox_store()
+    session = next((item for item in sandbox["sessions"] if item["session_id"] == session_id), None)
+    if session is not None and session["status"] == "RUNNING":
+        session["status"] = "FAILED"
+
+
+def _execute_session(session, scenario_id, parameters, snapshot):
     try:
         result = _calculate_result(session, scenario_id, parameters, snapshot)
-        with _SANDBOX_LOCK:
-            _require_running(session)
-            sandbox["results"].append(deepcopy({k: v for k, v in result.items() if k != "snapshot"}))
-            del sandbox["results"][:-30]
-            session["status"] = "COMPLETED"
+        _commit_simulation_result(session["session_id"], result)
         return result
     except Exception:
-        with _SANDBOX_LOCK:
-            if session["status"] == "RUNNING":
-                session["status"] = "FAILED"
+        _mark_simulation_failed(session["session_id"])
         raise
 
 
@@ -395,8 +503,8 @@ def run_simulation(
     operator_id: str = "Operator",
 ) -> dict[str, Any]:
     """Run one scenario against a snapshot and record the result in the sandbox."""
-    sandbox, session = _prepare_session(scenario_id, parameters, snapshot, operator_id)
-    return _execute_session(sandbox, session, scenario_id, parameters, snapshot)
+    session = _prepare_session(scenario_id, parameters, snapshot, operator_id)
+    return _execute_session(session, scenario_id, parameters, snapshot)
 
 
 def start_simulation(
@@ -406,26 +514,26 @@ def start_simulation(
     operator_id: str = "Operator",
 ) -> tuple[str, Future]:
     """Run in the background while the Operator can navigate or cancel."""
-    sandbox, session = _prepare_session(scenario_id, parameters, snapshot, operator_id)
+    session = _prepare_session(scenario_id, parameters, snapshot, operator_id)
     future = _WORKERS.submit(
-        _execute_session, sandbox, session, scenario_id, deepcopy(parameters), deepcopy(snapshot)
+        _execute_session, session, scenario_id, deepcopy(parameters), deepcopy(snapshot)
     )
     return session["session_id"], future
 
 
+@sandbox_atomic
 def cancel_simulation_session(session_id: str) -> bool:
     """Stop a pending result from being committed to the isolated sandbox."""
-    with _SANDBOX_LOCK:
-        for session in get_sandbox_store()["sessions"]:
-            if session["session_id"] == session_id and session["status"] == "RUNNING":
-                session["status"] = "CANCELLED"
-                return True
+    for session in get_sandbox_store()["sessions"]:
+        if session["session_id"] == session_id and session["status"] == "RUNNING":
+            session["status"] = "CANCELLED"
+            return True
     return False
 
 
+@sandbox_atomic(read_only=True)
 def get_sandbox_history(limit: int = 10) -> list[dict[str, Any]]:
-    with _SANDBOX_LOCK:
-        return deepcopy(list(reversed(get_sandbox_store()["results"][-limit:])))
+    return deepcopy(list(reversed(get_sandbox_store()["results"][-limit:])))
 
 
 def evaluate_simulation_impact(result: dict[str, Any]) -> list[dict[str, str]]:
@@ -552,7 +660,7 @@ def evaluate_simulation_impact(result: dict[str, Any]) -> list[dict[str, str]]:
     return issues
 
 
-def generate_recommendations(result: dict[str, Any]) -> list[dict[str, str]]:
+def generate_recommendations(result: dict[str, Any]) -> list[dict[str, Any]]:
     """Suggest feasible, reviewable operational actions; never execute them (UC-17)."""
     if any(issue.get("code") == "no_issue_detected" for issue in result.get("issues", [])):
         return [
@@ -567,9 +675,34 @@ def generate_recommendations(result: dict[str, Any]) -> list[dict[str, str]]:
 
     records = result.get("snapshot", {}).get("records", {})
     selected_hub_id = result.get("hub_id")
-    recommendations: list[dict[str, str]] = []
+    recommendations: list[dict[str, Any]] = []
     codes = {issue.get("code") for issue in result.get("issues", [])}
     metrics_by_id = {m.get("id"): m for m in result.get("metrics", [])}
+
+    def proposed_quantities(source_hub_id: str, requested: int) -> dict[str, int]:
+        movable: dict[str, int] = {}
+        for vehicle in records.get("vehicles", []):
+            battery = vehicle.get("battery_level")
+            if (
+                vehicle.get("hub_id") == source_hub_id
+                and vehicle.get("status") == "AVAILABLE"
+                and not vehicle.get("incident_blocked")
+                and isinstance(battery, (int, float))
+                and not isinstance(battery, bool)
+                and battery >= _MIN_OPERATING_BATTERY
+            ):
+                vehicle_type = vehicle.get("vehicle_type")
+                movable[vehicle_type] = movable.get(vehicle_type, 0) + 1
+        quantities: dict[str, int] = {}
+        remaining = max(0, requested)
+        for vehicle_type in ("ELECTRIC_BICYCLE", "ELECTRIC_MOTORCYCLE"):
+            amount = min(remaining, movable.get(vehicle_type, 0))
+            if amount:
+                quantities[vehicle_type] = amount
+                remaining -= amount
+            if not remaining:
+                break
+        return quantities
 
     if "vehicle_shortage" in codes:
         shortage = int(metrics_by_id.get("vehicle_shortage", {}).get("after", 1) or 1)
@@ -577,11 +710,13 @@ def generate_recommendations(result: dict[str, Any]) -> list[dict[str, str]]:
         if donor:
             recommendations.append(
                 {
-                    "action": f"Điều chuyển khoảng {shortage} xe khả dụng từ {donor['name']} sang Hub đang thiếu.",
+                    "action": f"Điều chuyển {shortage} xe khả dụng từ {donor['name']} sang {next((h['name'] for h in records.get('hubs', []) if h.get('hub_id') == selected_hub_id), selected_hub_id)}.",
                     "feasibility": f"Khả thi · Nguồn có thể xuất {donor['available']} xe",
                     "reason": f"{donor['name']} còn dư xe sau khi giữ xe đặt trước và dự phòng. Xác nhận lệnh tại UC-13.",
                     "nav_target": "dispatch",
                     "source_hub_id": donor["hub_id"],
+                    "target_hub_id": selected_hub_id,
+                    "quantities": proposed_quantities(donor["hub_id"], shortage),
                     "nav_label": "Điều chuyển xe →",
                 }
             )
@@ -596,24 +731,32 @@ def generate_recommendations(result: dict[str, Any]) -> list[dict[str, str]]:
         hub_names = {h.get("hub_id"): h.get("name", h.get("hub_id")) for h in records.get("hubs", [])}
         if source_id and source_spaces >= 1:
             rebalance_qty = min(moved, source_spaces)
+            proposed = proposed_quantities(selected_hub_id, rebalance_qty)
             recommendations.append(
                 {
                     "action": f"Tổ chức điều chuyển cân bằng {rebalance_qty} xe từ {hub_names.get(selected_hub_id, selected_hub_id)} về lại {hub_names.get(source_id, source_id)}.",
                     "feasibility": f"Khả thi · {source_spaces} ô đỗ trống tại đích",
                     "reason": "Giảm áp lực bãi đỗ tại Hub tập trung và khôi phục nguồn xe dự phòng cho Hub xuất phát.",
                     "nav_target": "dispatch",
+                    "source_hub_id": selected_hub_id,
+                    "target_hub_id": source_id,
+                    "quantities": proposed,
                     "nav_label": "Điều chuyển xe →",
                 }
             )
         else:
             alt_park = _find_parking_alternative(records, selected_hub_id, 1)
             if alt_park:
+                proposed = proposed_quantities(selected_hub_id, 1)
                 recommendations.append(
                     {
-                        "action": f"Phân tán bớt xe tập trung sang {alt_park['name']}.",
+                    "action": f"Điều chuyển tối đa 1 xe từ Hub đang tập trung sang {alt_park['name']}.",
                         "feasibility": f"Còn {alt_park['available']} ô trống",
                         "reason": "Hub xuất phát đã hết chỗ nhận, chuyển sang trạm lân cận còn sức chứa.",
                         "nav_target": "dispatch",
+                    "source_hub_id": selected_hub_id,
+                    "target_hub_id": alt_park["hub_id"],
+                    "quantities": proposed,
                         "nav_label": "Điều chuyển xe →",
                     }
                 )
@@ -622,12 +765,17 @@ def generate_recommendations(result: dict[str, Any]) -> list[dict[str, str]]:
         overflow = int(metrics_by_id.get("rejected_parking", {}).get("after", 0) or 0)
         alternate = _find_parking_alternative(records, selected_hub_id, max(1, overflow))
         if alternate:
+            move_count = min(max(1, overflow), alternate["available"])
+            proposed = proposed_quantities(selected_hub_id, move_count)
             recommendations.append(
                 {
-                    "action": f"Điều hướng tối đa {max(1, overflow)} lượt gửi xe sang {alternate['name']}.",
+                    "action": f"Điều chuyển tối đa {move_count} xe từ Hub đang quá tải sang {alternate['name']}.",
                     "feasibility": f"Còn {alternate['available']} chỗ đỗ tại {alternate['name']}",
                     "reason": "Tránh ùn tắc lối ra vào khi bãi đỗ chạm ngưỡng giới hạn sức chứa.",
                     "nav_target": "dispatch",
+                    "source_hub_id": selected_hub_id,
+                    "target_hub_id": alternate["hub_id"],
+                    "quantities": proposed,
                     "nav_label": "Điều chuyển xe →",
                 }
             )

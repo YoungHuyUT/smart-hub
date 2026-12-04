@@ -57,20 +57,20 @@ class IntegrationTests(unittest.TestCase):
 
     def test_private_parking_charging_schedule(self):
         now = datetime.now().astimezone()
-        hold = sub03.create_temporary_hold(self.state, "PS-001", "PSTU-001")
+        hold = sub03.create_temporary_hold(self.state, "PS-001", "STU-001")
         reservation = sub03.confirm_parking_reservation(
-            self.state, hold["hold_id"], "PSTU-001", "59-M1 1234",
+            self.state, hold["hold_id"], "STU-001", "59-M1 1234",
             (now + timedelta(hours=1)).strftime("%H:%M"),
             (now + timedelta(hours=4)).strftime("%H:%M"),
         )
         charging = sub03.create_charging_request(
-            self.state, reservation["reservation_id"], "PSTU-001", 22, 80,
+            self.state, reservation["reservation_id"], "STU-001", 22, 80,
             (now + timedelta(hours=4)).strftime("%H:%M"),
         )
         proposal = sub04.propose_charging_schedule(self.state, charging["request_id"])
         sub04.confirm_charging_schedule(self.state, proposal["schedule_id"])
         self.assertEqual(charging["status"], "CONFIRMED")
-        success, message = sub03.cancel_charging_request(self.state, charging["request_id"], "PSTU-001")
+        success, message = sub03.cancel_charging_request(self.state, charging["request_id"], "STU-001")
         self.assertTrue(success, message)
         self.assertEqual(charging["status"], "CANCELLED")
 

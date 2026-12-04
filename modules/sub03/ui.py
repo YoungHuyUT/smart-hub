@@ -8,6 +8,7 @@ import inspect
 import streamlit as st
 
 from modules.sub03 import service as sub03_service
+from modules.sensors import service as sensor_service
 from shared.enums import (
     CHARGING_REQUEST_CONFIRMED,
     CHARGING_REQUEST_PENDING,
@@ -423,13 +424,33 @@ def _format_booking_window(start_iso: str, end_iso: str) -> str:
     return f"{start:%d/%m/%Y} · {start:%H:%M} – {end_label}"
 
 
+def _render_charging_slots(slots, selected_idx):
+    st.markdown('<div class="s3-sec-hdr">CHỌN KHUNG GIỜ SẠC:</div>', unsafe_allow_html=True)
+    for row_start in range(0, len(slots), 2):
+        columns = st.columns(2)
+        for idx, col in enumerate(columns, start=row_start):
+            slot = slots[idx]
+            window = f"{slot['start']:%H:%M} - {slot['end']:%H:%M}"
+            disabled = bool(slot["reason"])
+            label = slot["reason"] or f"{len(slot['point_ids'])} trụ có thể chọn"
+            prefix = "bz" if disabled else "on" if idx == selected_idx else "off"
+            if col.button(
+                f"**{window}**\n\n{label}",
+                key=f"s3_ts_{prefix}_{idx}",
+                disabled=disabled,
+                **_FULL,
+            ):
+                st.session_state["s3_cg_slot"] = idx
+                st.rerun()
+
+
 def render(state: dict, current_user: dict) -> None:
     st.markdown(_SUB03_CSS, unsafe_allow_html=True)
     student_id = (
         current_user.get("user_id")
         or current_user.get("id")
         or current_user.get("username")
-        or "PSTU-001"
+        or "STU-001"
     )
 
     hubs = state["hubs"]
@@ -558,6 +579,15 @@ def render(state: dict, current_user: dict) -> None:
             """,
             unsafe_allow_html=True,
         )
+
+        parking_metric = sensor_service.get_operational_parking_metrics().get(selected_hub_id, {})
+        if parking_metric.get("source") == "GBFS":
+            st.caption(
+                f"Dock trống / tổng dock theo GBFS (đã scale) · {parking_metric['available_spaces']}/"
+                f"{parking_metric['parking_total']} · GBFS chỉ cung cấp số tổng hợp, không có trạng thái từng ô."
+            )
+        else:
+            st.caption("Sơ đồ dùng số chỗ cố định theo cấu hình Hub; GBFS hiện không có dock telemetry cho Hub này.")
 
         if not avail_spaces:
             st.warning("Hiện bãi đỗ tại trạm này đã kín chỗ.")
@@ -754,20 +784,8 @@ def render(state: dict, current_user: dict) -> None:
             selected_idx = enabled_slots[0] if enabled_slots else None
             st.session_state["s3_cg_slot"] = selected_idx
 
-        st.markdown('<div class="s3-sec-hdr">CHỌN KHUNG GIỜ SẠC:</div>', unsafe_allow_html=True)
-        for row_start in range(0, len(slots), 2):
-            columns = st.columns(2)
-            for idx, col in enumerate(columns, start=row_start):
-                slot = slots[idx]
-                window = f"{slot['start']:%H:%M} - {slot['end']:%H:%M}"
-                disabled = bool(slot["reason"])
-                label = slot["reason"] or f"{len(slot['point_ids'])} trụ có thể chọn"
-                prefix = "bz" if disabled else "on" if idx == selected_idx else "off"
-                if col.button(f"**{window}**\n\n{label}", key=f"s3_ts_{prefix}_{idx}", disabled=disabled, **_FULL):
-                    st.session_state["s3_cg_slot"] = idx
-                    st.rerun()
-
         if selected_idx is None:
+            _render_charging_slots(slots, selected_idx)
             if any(slot["reason"] == "Hết ô đỗ hỗ trợ sạc" for slot in slots):
                 st.warning("Hub không còn ô đỗ hỗ trợ sạc để đăng ký. Vui lòng chọn trạm khác.")
             else:
@@ -776,8 +794,11 @@ def render(state: dict, current_user: dict) -> None:
 
         slot = slots[selected_idx]
         sel_cg_slot = f"{slot['start']:%H:%M} - {slot['end']:%H:%M}"
-        st.markdown('<div class="s3-sec-hdr">CHỌN TRỤ ƯU TIÊN CHO KHUNG GIỜ NÀY:</div>', unsafe_allow_html=True)
-        hub_cps = [cp for cp in state["charging_points"] if cp["hub_id"] == selected_hub_id]
+        st.markdown('<div class="s3-sec-hdr">CHỌN TRỤ SẠC TẠI HUB:</div>', unsafe_allow_html=True)
+        hub_cps = sorted(
+            (cp for cp in state["charging_points"] if cp["hub_id"] == selected_hub_id),
+            key=lambda cp: cp["charging_point_id"],
+        )[:sub03_service.get_reference_charging_availability(state, selected_hub_id)["total_points"]]
         chosen_point_id = st.session_state.get("s3_cg_point")
         if chosen_point_id not in slot["point_ids"]:
             chosen_point_id = slot["point_ids"][0]
@@ -788,7 +809,12 @@ def render(state: dict, current_user: dict) -> None:
                 point_id = cp["charging_point_id"]
                 enabled = point_id in slot["point_ids"]
                 prefix = "on" if point_id == chosen_point_id else "av" if enabled else "bz"
-                label = "Khả dụng" if enabled else "Không khả dụng"
+                if not enabled:
+                    label = "Không khả dụng"
+                elif point_id == chosen_point_id:
+                    label = "Đã chọn"
+                else:
+                    label = "Trống"
                 if col.button(
                     f"{charging_point_label(point_id)}\n\n**{label}**",
                     key=f"s3_cp_{prefix}_{point_id}",
@@ -797,6 +823,8 @@ def render(state: dict, current_user: dict) -> None:
                 ):
                     st.session_state["s3_cg_point"] = point_id
                     st.rerun()
+
+        _render_charging_slots(slots, selected_idx)
 
         st.caption("Trụ khả dụng theo khung giờ là thông tin tham khảo. Operator xác nhận phân bổ khi lập lịch.")
 

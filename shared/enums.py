@@ -6,7 +6,6 @@ status owned by another module.
 
 # Roles
 ROLE_STUDENT = "Student"
-ROLE_PRIVATE_EV_STUDENT = "Private EV Student"
 ROLE_OPERATOR = "Operator"
 
 # Shared vehicle lifecycle (SUB-02 owns transitions)

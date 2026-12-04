@@ -258,16 +258,37 @@ def get_parking_spaces_by_hub(
         else:
             effective_status = space["status"]
 
-        if only_available and effective_status != PARKING_AVAILABLE:
-            continue
-
         results.append({**space, "effective_status": effective_status})
+
+    from modules.sensors.service import get_operational_parking_metrics
+    parking_metric = get_operational_parking_metrics().get(hub_id, {})
+    if parking_metric.get("source") == "GBFS":
+        capacity = min(int(parking_metric["parking_total"]), len(results))
+        results = results[:capacity]
+        remaining_api_free = int(parking_metric["available_spaces"])
+        for space in results:
+            if space["effective_status"] in {"HELD (5m)", "HELD (Điều chuyển)", PARKING_UNAVAILABLE}:
+                continue
+            if remaining_api_free > 0:
+                space["effective_status"] = PARKING_AVAILABLE
+                remaining_api_free -= 1
+            else:
+                space["effective_status"] = "FULL (scaled sample)"
+
+    if only_available:
+        results = [space for space in results if space["effective_status"] == PARKING_AVAILABLE]
     return results
 
 
 def get_reference_charging_availability(state: dict[str, Any], hub_id: str) -> dict[str, Any]:
     """Read-only reference charging availability at a Hub before submitting UC-07-01."""
     points = [p for p in state.get("charging_points", []) if p.get("hub_id") == hub_id]
+    from modules.sensors.service import get_operational_charger_metrics
+    charger_metric = get_operational_charger_metrics().get(hub_id, {})
+    if charger_metric.get("source") == "Plug Charging":
+        points = sorted(points, key=lambda point: point["charging_point_id"])[
+            :int(charger_metric["connector_total"])
+        ]
     usable_points = [
         p
         for p in points
@@ -291,10 +312,16 @@ def get_reference_charging_availability(state: dict[str, Any], hub_id: str) -> d
     ]
     hub = _find_hub(state, hub_id) or {}
     cap_kw = hub.get("charging_capacity_kw") or sum(float(p.get("power_kw", 0)) for p in points)
+    external = charger_metric.get("source") == "Plug Charging"
     return {
-        "total_points": len(points),
-        "usable_points": len(usable_points),
-        "available_now_points": len(available_now),
+        "total_points": charger_metric["connector_total"] if external else len(points),
+        "usable_points": (
+            charger_metric["available_connectors"] + charger_metric["reserved_connectors"]
+            if external else len(usable_points)
+        ),
+        "available_now_points": (
+            charger_metric["available_connectors"] if external else len(available_now)
+        ),
         "active_schedules": len(active_schedules),
         "capacity_kw": cap_kw,
     }
@@ -322,6 +349,9 @@ def create_temporary_hold(
     space = _find_space(state, space_id)
     if space is None:
         raise ValueError("Không tìm thấy ô đỗ xe.")
+    sensor_available = get_parking_spaces_by_hub(state, space["hub_id"], only_available=True)
+    if not any(candidate["space_id"] == space_id for candidate in sensor_available):
+        raise ValueError("Ô đỗ không nằm trong số chỗ khả dụng của snapshot sensor hiện tại.")
     if space.get("incident_blocked") or space["status"] != PARKING_AVAILABLE:
         raise ValueError(f"Ô đỗ {space_id} hiện không trống (trạng thái: {space['status']}).")
 

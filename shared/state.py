@@ -1,33 +1,59 @@
-"""In-memory shared application state for the Smart E-Mobility Hub MVP.
-
-The store is process-wide: all Streamlit browser sessions connected to this
-single Python process see the same demo data. It is NOT durable storage. Data
-is reset when the app process restarts. Do not deploy multiple workers for
-this MVP because each worker would have its own in-memory copy.
-
-Each SUB may read shared data but should only change data it owns, preferably
-through the owning SUB's service functions.
-"""
+"""Shared state compatibility layer backed by the two report-aligned SQLite stores."""
 
 from __future__ import annotations
 
 from datetime import datetime
 from functools import wraps
+import os
+from pathlib import Path
 from threading import RLock
+from threading import local
 from typing import Any
 
+from shared.sqlite_store import SQLiteStateStore
+
 STATE_LOCK = RLock()
+SANDBOX_LOCK = RLock()
+_TRANSACTION = local()
 
 
-def atomic(operation):
-    """Serialize commands from different Streamlit sessions in this MVP process."""
+def _store_transaction(name, lock, store_getter, *, read_only=False):
+    def decorate(operation):
+        @wraps(operation)
+        def run(*args, **kwargs):
+            active = getattr(_TRANSACTION, "active", set())
+            if name in active:
+                return operation(*args, **kwargs)
+            with lock:
+                store, target = store_getter()
+                with store.transaction(target, read_only=read_only):
+                    active = set(getattr(_TRANSACTION, "active", set()))
+                    active.add(name)
+                    _TRANSACTION.active = active
+                    try:
+                        return operation(*args, **kwargs)
+                    finally:
+                        active = set(_TRANSACTION.active)
+                        active.discard(name)
+                        _TRANSACTION.active = active
+        return run
+    return decorate
 
-    @wraps(operation)
-    def run(*args, **kwargs):
-        with STATE_LOCK:
-            return operation(*args, **kwargs)
 
-    return run
+def atomic(operation=None, *, read_only=False):
+    """Run a SUB operation against a fresh, cross-process SQLite snapshot."""
+    decorator = _store_transaction(
+        "operational", STATE_LOCK, _get_operational_store, read_only=read_only
+    )
+    return decorator(operation) if operation is not None else decorator
+
+
+def sandbox_atomic(operation=None, *, read_only=False):
+    """Run a What-if operation in its own SQLite transaction and file."""
+    decorator = _store_transaction(
+        "sandbox", SANDBOX_LOCK, _get_simulation_store, read_only=read_only
+    )
+    return decorator(operation) if operation is not None else decorator
 
 
 def _to_timestamp(value: Any) -> float | None:
@@ -165,12 +191,22 @@ _STORE: dict[str, Any] | None = None
 _SANDBOX_STORE: dict[str, Any] | None = None
 
 HUB_SEEDS = [
-    ("HUB-01", "Trạm Ga Metro ĐHQG", "Ga Metro ĐHQG", 20),
-    ("HUB-02", "Trạm KTX Khu A", "Khu ký túc xá", 20),
-    ("HUB-03", "Trạm ĐH Bách Khoa (CS2)", "Khuôn viên Bách Khoa", 20),
-    ("HUB-04", "Trạm ĐH Công nghệ Thông tin (UIT)", "Khuôn viên UIT", 20),
+    ("HUB-01", "Trạm Ga Metro ĐHQG", "Ga Metro ĐHQG", 16),
+    ("HUB-02", "Trạm KTX Khu A", "Khu ký túc xá", 18),
+    ("HUB-03", "Trạm ĐH Bách Khoa (CS2)", "Khuôn viên Bách Khoa", 17),
+    ("HUB-04", "Trạm ĐH Công nghệ Thông tin (UIT)", "Khuôn viên UIT", 15),
     ("HUB-05", "Trạm KTX Khu B", "Khu dịch vụ trung tâm", 20),
 ]
+
+# Fixed demo parking inventory: each Hub has 7–13 free spaces, with the
+# remaining bays assigned to reserved, occupied, or unavailable states.
+HUB_PARKING_PROFILES = {
+    "HUB-01": {"AVAILABLE": 10, "RESERVED": 2, "IN_USE": 3, "UNAVAILABLE": 1},
+    "HUB-02": {"AVAILABLE": 12, "RESERVED": 2, "IN_USE": 3, "UNAVAILABLE": 1},
+    "HUB-03": {"AVAILABLE": 9, "RESERVED": 3, "IN_USE": 4, "UNAVAILABLE": 1},
+    "HUB-04": {"AVAILABLE": 7, "RESERVED": 3, "IN_USE": 4, "UNAVAILABLE": 1},
+    "HUB-05": {"AVAILABLE": 13, "RESERVED": 2, "IN_USE": 4, "UNAVAILABLE": 1},
+}
 
 
 def _seed_data() -> dict[str, Any]:
@@ -232,44 +268,34 @@ def _seed_data() -> dict[str, Any]:
                 }
             )
 
-    # Parking availability per Hub:
-    # - HUB-01: 14/20 free | HUB-02: 16/20 free | HUB-03: 11/20 free
-    # - HUB-04: 18/20 free | HUB-05: 0/20 free (full parking -> filtered by 'Còn chỗ đỗ')
-    hub_parking_profiles = {
-        "HUB-01": (14, 17, 19),  # 14 AVAILABLE, 3 RESERVED, 2 IN_USE, 1 UNAVAILABLE
-        "HUB-02": (16, 17, 19),  # 16 AVAILABLE, 1 RESERVED, 2 IN_USE, 1 UNAVAILABLE
-        "HUB-03": (11, 15, 19),  # 11 AVAILABLE, 4 RESERVED, 4 IN_USE, 1 UNAVAILABLE
-        "HUB-04": (18, 19, 19),  # 18 AVAILABLE, 1 RESERVED, 0 IN_USE, 1 UNAVAILABLE
-        "HUB-05": (0, 6, 19),    # 0 AVAILABLE,  6 RESERVED, 13 IN_USE, 1 UNAVAILABLE
-    }
+    # Keep the local demo lots fixed and small; these counts are not GBFS data.
     parking_spaces = []
-    for hub_index, (hub_id, _, _, _) in enumerate(HUB_SEEDS):
-        avail_end, res_end, in_use_end = hub_parking_profiles[hub_id]
+    for hub_index, (hub_id, _, _, capacity) in enumerate(HUB_SEEDS):
+        profile = HUB_PARKING_PROFILES[hub_id]
+        status_queue = [
+            status
+            for status in ("AVAILABLE", "RESERVED", "IN_USE", "UNAVAILABLE")
+            for _ in range(profile[status])
+        ]
         avail_veh_ids = [
             v["vehicle_id"]
             for v in vehicles
             if v["hub_id"] == hub_id and v["status"] == "AVAILABLE"
         ]
         linked_idx = 0
-        for local_index in range(20):
-            number = hub_index * 20 + local_index + 1
+        for local_index in range(capacity):
+            number = hub_index * 100 + local_index + 1
             space_record: dict[str, Any] = {
                 "space_id": f"PS-{number:03d}",
                 "hub_id": hub_id,
                 "has_charger": local_index % 3 == 0,
+                "status": status_queue[local_index],
             }
-            if local_index < avail_end:
-                space_record["status"] = "AVAILABLE"
-            elif local_index < res_end:
-                space_record["status"] = "RESERVED"
-            elif local_index < in_use_end:
-                space_record["status"] = "IN_USE"
+            if space_record["status"] == "IN_USE":
                 # Link up to 2 parked AVAILABLE vehicles so pickup/dispatch frees origin hub stall cleanly
                 if linked_idx < min(2, len(avail_veh_ids)):
                     space_record["vehicle_id"] = avail_veh_ids[linked_idx]
                     linked_idx += 1
-            else:
-                space_record["status"] = "UNAVAILABLE"
             parking_spaces.append(space_record)
 
     # Charging point availability per Hub:
@@ -322,25 +348,185 @@ def _seed_data() -> dict[str, Any]:
     }
 
 
-def get_state() -> dict[str, Any]:
-    """Return the single shared in-memory data store, initializing it once."""
+def _data_dir() -> Path:
+    configured = os.getenv("EMOBILITY_DATA_DIR")
+    return Path(configured).expanduser() if configured else Path(__file__).resolve().parents[1] / "data"
+
+
+def _empty_sandbox() -> dict[str, Any]:
+    return {"sessions": [], "results": [], "next_session_number": 1}
+
+
+_OPERATIONAL_STORE = SQLiteStateStore(
+    _data_dir() / "operational_emobility.sqlite", _seed_data, "operational_state"
+)
+_SIMULATION_STORE = SQLiteStateStore(
+    _data_dir() / "simulation_sandbox.sqlite", _empty_sandbox, "simulation_state"
+)
+
+
+def _get_operational_store():
     global _STORE
     if _STORE is None:
-        _STORE = _seed_data()
-    return _STORE
+        _STORE = {}
+    return _OPERATIONAL_STORE, _STORE
+
+
+def _get_simulation_store():
+    global _SANDBOX_STORE
+    if _SANDBOX_STORE is None:
+        _SANDBOX_STORE = {}
+    return _SIMULATION_STORE, _SANDBOX_STORE
+
+
+def get_state() -> dict[str, Any]:
+    """Return current operational state, refreshing it from SQLite between calls."""
+    global _STORE
+    if _STORE is None:
+        _STORE = {}
+    if "operational" in getattr(_TRANSACTION, "active", set()):
+        return _STORE
+    with STATE_LOCK:
+        _OPERATIONAL_STORE.load_into(_STORE)
+        return _STORE
 
 
 def get_sandbox_store() -> dict[str, Any]:
-    """Return isolated simulation sandbox store (Submission 3 simulation_sandbox)."""
+    """Return current What-if data, refreshed from its isolated SQLite file."""
     global _SANDBOX_STORE
     if _SANDBOX_STORE is None:
-        _SANDBOX_STORE = {"sessions": [], "results": [], "next_session_number": 1}
-    return _SANDBOX_STORE
+        _SANDBOX_STORE = {}
+    if "sandbox" in getattr(_TRANSACTION, "active", set()):
+        return _SANDBOX_STORE
+    with SANDBOX_LOCK:
+        _SIMULATION_STORE.load_into(_SANDBOX_STORE)
+        return _SANDBOX_STORE
+
+
+@atomic
+def ensure_demo_parking_capacity() -> None:
+    """Migrate each existing Hub to its small fixed demo parking inventory once."""
+    state = get_state()
+    if state.get("_parking_capacity_migration") == 2:
+        return
+
+    profiles = HUB_PARKING_PROFILES
+    spaces = state.setdefault("parking_spaces", [])
+    archived = state.setdefault("retired_parking_spaces", [])
+    numeric_ids = []
+    for space in [*spaces, *archived]:
+        try:
+            numeric_ids.append(int(str(space.get("space_id", "")).removeprefix("PS-")))
+        except ValueError:
+            continue
+    next_id = max(numeric_ids, default=0) + 1
+
+    protected_ids = {
+        str(record.get("space_id"))
+        for collection in ("temporary_holds", "parking_reservations", "dispatch_space_holds")
+        for record in state.get(collection, [])
+        if record.get("space_id")
+        and (
+            collection == "temporary_holds"
+            or record.get("status") in {"RESERVED", "IN_USE", "HELD"}
+        )
+    }
+    for order in state.get("dispatch_orders", []):
+        if order.get("status") in {"PREPARING", "TRANSITING"}:
+            protected_ids.update(str(space_id) for space_id in order.get("space_ids", []))
+    for trip in state.get("trips", []):
+        if trip.get("is_active"):
+            protected_ids.update(
+                str(trip[key]) for key in ("space_id", "parking_space_id") if trip.get(key)
+            )
+    # Keep vehicle-linked stalls so the existing pickup/release workflow can
+    # still find the stall associated with an available vehicle.
+    protected_ids.update(str(space["space_id"]) for space in spaces if space.get("vehicle_id"))
+
+    current_hub_ids = {hub["hub_id"] for hub in state.get("hubs", [])}
+    retained: list[dict[str, Any]] = [
+        space for space in spaces if space.get("hub_id") not in current_hub_ids
+    ]
+    archived_by_id = {str(space.get("space_id")): space for space in archived}
+    for hub in state.get("hubs", []):
+        hub_id = hub["hub_id"]
+        current = [space for space in spaces if space.get("hub_id") == hub_id]
+        goals = dict(profiles.get(hub_id, {"AVAILABLE": 7, "RESERVED": 1, "IN_USE": 1, "UNAVAILABLE": 1}))
+        desired_total = sum(goals.values())
+        protected = [space for space in current if str(space.get("space_id")) in protected_ids]
+        ordinary = sorted(
+            (space for space in current if space not in protected),
+            key=lambda space: str(space.get("space_id", "")),
+        )
+        target = max(desired_total, len(protected))
+        selected = protected + ordinary[:max(0, target - len(protected))]
+        while len(selected) < target:
+            selected.append({
+                "space_id": f"PS-{next_id:05d}",
+                "hub_id": hub_id,
+                "has_charger": len(selected) % 3 == 0,
+                "status": "AVAILABLE",
+            })
+            next_id += 1
+
+        preserved_status: dict[str, str] = {}
+        for space in protected:
+            status = space.get("status")
+            # Active and vehicle-linked slots remain occupied/reserved and
+            # cannot be counted as free in the fixed profile.
+            preserved_status[str(space["space_id"])] = (
+                status if status in {"IN_USE", "UNAVAILABLE"} else "RESERVED"
+            )
+        protected_counts = {
+            status: sum(value == status for value in preserved_status.values())
+            for status in ("AVAILABLE", "RESERVED", "IN_USE", "UNAVAILABLE")
+        }
+        for status in ("RESERVED", "IN_USE", "UNAVAILABLE"):
+            goals[status] = max(goals.get(status, 0), protected_counts[status])
+        target = max(target, sum(goals.values()))
+        while len(selected) < target:
+            selected.append({
+                "space_id": f"PS-{next_id:05d}",
+                "hub_id": hub_id,
+                "has_charger": len(selected) % 3 == 0,
+                "status": "AVAILABLE",
+            })
+            next_id += 1
+        goals["IN_USE"] += target - sum(goals.values())
+        status_queue = [
+            status
+            for status in ("AVAILABLE", "RESERVED", "IN_USE", "UNAVAILABLE")
+            for _ in range(max(0, goals.get(status, 0) - protected_counts[status]))
+        ]
+        status_iter = iter(status_queue)
+        for space in selected:
+            space["hub_id"] = hub_id
+            space["retired"] = False
+            if str(space.get("space_id")) in preserved_status:
+                space["status"] = preserved_status[str(space["space_id"])]
+            else:
+                space["status"] = next(status_iter, "IN_USE")
+                space.pop("vehicle_id", None)
+            retained.append(space)
+
+        selected_ids = {str(space.get("space_id")) for space in selected}
+        for space in current:
+            if str(space.get("space_id")) not in selected_ids:
+                archived_by_id[str(space.get("space_id"))] = {**space, "retired": True}
+        hub["parking_capacity"] = target
+
+    archived[:] = list(archived_by_id.values())
+    state["parking_spaces"] = retained
+    state["_parking_capacity_migration"] = 2
 
 
 def reset_state() -> dict[str, Any]:
-    """Reset demo data and isolated sandbox store."""
+    """Reset both persistent stores to their seeded demo state (primarily for tests)."""
     global _STORE, _SANDBOX_STORE
-    _STORE = _seed_data()
-    _SANDBOX_STORE = {"sessions": [], "results": [], "next_session_number": 1}
+    with STATE_LOCK:
+        _STORE = _seed_data()
+        _OPERATIONAL_STORE.save(_STORE)
+    with SANDBOX_LOCK:
+        _SANDBOX_STORE = _empty_sandbox()
+        _SIMULATION_STORE.save(_SANDBOX_STORE)
     return _STORE

@@ -589,34 +589,30 @@ def render(state: dict, current_user: dict) -> None:
     hub_summaries = get_hub_list(state)
     all_vehicles = state.get("vehicles", [])
     all_parking = state.get("parking_spaces", [])
-    all_charging = state.get("charging_points", [])
 
     enriched_hubs: list[dict] = []
     for idx, h in enumerate(hub_summaries, start=1):
         hid = h["hub_id"]
         h_vehs = [v for v in all_vehicles if v["hub_id"] == hid]
         h_parks = [p for p in all_parking if p["hub_id"] == hid]
-        h_cps = [cp for cp in all_charging if cp["hub_id"] == hid]
-
         avail_bikes = sum(
             1 for v in h_vehs if available_vehicle(state, v) and v["vehicle_type"] == "ELECTRIC_BICYCLE"
         )
         avail_motos = sum(
             1 for v in h_vehs if available_vehicle(state, v) and v["vehicle_type"] == "ELECTRIC_MOTORCYCLE"
         )
-        avail_cp = h.get(
-            "available_charging_point_count",
-            sum(1 for cp in h_cps if cp["status"] == "AVAILABLE" and not cp.get("incident_blocked")),
-        )
+        avail_cp = h["display_available_charging_point_count"]
 
         enriched_hubs.append(
             {
                 **h,
                 "index": idx,
-                "total_vehicles": len(h_vehs),
-                "total_parking": len(h_parks),
+                "total_vehicles": h["display_total_vehicle_count"],
+                "available_vehicle_count": h["display_available_vehicle_count"],
+                "total_parking": h["display_total_parking_space_count"],
+                "available_parking_space_count": h["display_available_parking_space_count"],
                 "available_charging": avail_cp,
-                "total_charging": len(h_cps),
+                "total_charging": h["display_total_charging_point_count"],
                 "avail_bikes": avail_bikes,
                 "avail_motos": avail_motos,
             }
@@ -843,7 +839,7 @@ def render(state: dict, current_user: dict) -> None:
                         <div class="s1-stat-val">{hub['available_parking_space_count']}/{hub['total_parking']}</div>
                     </div>
                     <div class="s1-stat-pill-box">
-                        <div class="s1-stat-lbl">Chỗ sạc trống</div>
+                        <div class="s1-stat-lbl">Trụ sạc rảnh</div>
                         <div class="s1-stat-val">{hub['available_charging']}/{hub['total_charging']}</div>
                     </div>
                 </div>
@@ -852,6 +848,10 @@ def render(state: dict, current_user: dict) -> None:
             """,
             unsafe_allow_html=True,
         )
+        if hub.get("parking_data_source") == "GBFS":
+            st.caption("Chỗ đỗ là số dock GBFS đã scale; nguồn không cung cấp vị trí/trạng thái riêng cho từng ô.")
+        else:
+            st.caption("Số chỗ đỗ cố định theo cấu hình Hub; GBFS không cung cấp dock telemetry cho Hub này.")
 
         st.session_state.setdefault("s1_selected_service", "bike")
         selected_svc = st.session_state["s1_selected_service"]
@@ -1034,7 +1034,7 @@ def render(state: dict, current_user: dict) -> None:
 
         card_md = (
             f"`{h['index']}` {h['name']}\n\n"
-            f"`Xe khả dụng` *Chỗ đỗ trống* **Chỗ sạc trống**\n\n"
+            f"`Xe khả dụng` *Chỗ đỗ trống* **Trụ sạc rảnh**\n\n"
             f"`{h['available_vehicle_count']}/{h['total_vehicles']}` "
             f"*{h['available_parking_space_count']}/{h['total_parking']}* "
             f"**{h['available_charging']}/{h['total_charging']}**"

@@ -7,16 +7,16 @@ import inspect
 from urllib.parse import quote
 import streamlit as st
 
-from shared.auth import AUTH_USER_KEY, render_auth, sign_in, sign_out
-from shared.enums import ROLE_OPERATOR, ROLE_PRIVATE_EV_STUDENT, ROLE_STUDENT
-from shared.state import get_state
+from shared.auth import AUTH_USER_KEY, render_auth, sign_out
+from shared.enums import ROLE_OPERATOR
+from shared.state import ensure_demo_parking_capacity, get_state
 from modules.sub01.ui import render as render_sub01
 from modules.sub02.ui import render as render_sub02
 from modules.sub03.service import expire_unused_parking_reservations
 from modules.sub03.ui import render as render_sub03
 from modules.sub04.service import expire_unused_schedules
 from modules.sub04.ui import render as render_sub04
-from modules.sub05.ui import render as render_sub05
+from modules.sub05.ui import render as render_sub05, start_sensor_refresh_scheduler
 from modules.sub06.ui import clear_simulation_view, render as render_sub06
 
 st.set_page_config(
@@ -253,17 +253,6 @@ def _render_student_profile(state: dict, current_user: dict) -> None:
         """,
         unsafe_allow_html=True,
     )
-
-    st.caption("Chuyển nhanh tài khoản Demo")
-    c1, c2 = st.columns(2)
-    if c1.button("Student (STU-001)", key="prof_sw_stu", **_FULL):
-        _, _, u = sign_in(state, "student", "123")
-        st.session_state[AUTH_USER_KEY] = u
-        st.rerun()
-    if c2.button("Private EV (PSTU-001)", key="prof_sw_pstu", **_FULL):
-        _, _, u = sign_in(state, "pstudent", "123")
-        st.session_state[AUTH_USER_KEY] = u
-        st.rerun()
 
     st.write("")
     if st.button("🚪 Đăng xuất", type="primary", key="prof_signout", **_FULL):
@@ -649,7 +638,6 @@ html, body, .stApp,
 """
 
 
-@st.fragment(run_every=1.0)
 def _render_live_operator_page(state, current_user, page):
     expire_unused_parking_reservations(state)
     if page == "network":
@@ -665,14 +653,32 @@ def _render_live_operator_page(state, current_user, page):
         st.rerun()
 
 
+@st.fragment(run_every=5.0)
+def _render_live_student_page(current_user, page):
+    """Refresh Student availability from the same operational SQLite state."""
+    state = get_state()
+    if page == "explore":
+        render_sub01(state, current_user)
+    elif page == "mine":
+        render_sub02(state, current_user)
+    elif page == "parking":
+        render_sub03(state, current_user)
+    else:
+        _render_student_profile(state, current_user)
+
+
 # ===========================================================================
 # MAIN ENTRY ROUTER
 # ===========================================================================
 state = get_state()
+if state.get("_parking_capacity_migration") != 1:
+    ensure_demo_parking_capacity()
+    state = get_state()
 current_user = render_auth(state, render_sidebar=False)
 if current_user is None:
     st.stop()
 
+start_sensor_refresh_scheduler()
 expire_unused_schedules(state)
 expire_unused_parking_reservations(state)
 role = current_user["role"]
@@ -791,14 +797,7 @@ else:
     st.session_state.setdefault("student_nav_tab", "explore")
     active_tab = st.session_state["student_nav_tab"]
 
-    if active_tab == "explore":
-        render_sub01(state, current_user)
-    elif active_tab == "mine":
-        render_sub02(state, current_user)
-    elif active_tab == "parking":
-        render_sub03(state, current_user)
-    else:
-        _render_student_profile(state, current_user)
+    _render_live_student_page(current_user, active_tab)
 
     nav_items = [
         ("explore", "📍\nKhám phá"),

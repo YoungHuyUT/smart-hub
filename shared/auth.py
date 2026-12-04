@@ -10,7 +10,6 @@ from typing import Any
 
 from shared.enums import (
     ROLE_OPERATOR,
-    ROLE_PRIVATE_EV_STUDENT,
     ROLE_STUDENT,
 )
 from shared.state import atomic, get_state
@@ -18,7 +17,7 @@ from shared.state import atomic, get_state
 AUTH_USER_KEY = "auth_current_user"
 AUTH_VIEW_KEY = "auth_screen_view"  # "welcome" | "signin" | "signup"
 
-VALID_ROLES = [ROLE_STUDENT, ROLE_PRIVATE_EV_STUDENT]
+VALID_ROLES = [ROLE_STUDENT]
 MIN_PASSWORD_LENGTH = 8
 PASSWORD_HASH_ITERATIONS = 310_000
 
@@ -63,14 +62,6 @@ _DEFAULT_USERS: list[dict[str, str]] = [
         "password": _hash_password("123"),
         "role": ROLE_STUDENT,
         "display_name": "Hồ Nguyễn Thùy Dung",
-    },
-    {
-        "user_id": "PSTU-001",
-        "username": "pstudent",
-        "email": "pstudent@vnu.edu.vn",
-        "password": _hash_password("123"),
-        "role": ROLE_PRIVATE_EV_STUDENT,
-        "display_name": "Trần Yến Linh",
     },
     {
         "user_id": "OP-001",
@@ -205,16 +196,23 @@ div[data-testid="stTextInput"] input {
 """
 
 
+@atomic
 def _ensure_users(state: dict[str, Any]) -> list[dict[str, str]]:
     if "users" not in state:
         state["users"] = [dict(u) for u in _DEFAULT_USERS]
+    # Remove the retired demo identity from persisted SQLite state as well as new seeds.
+    state["users"] = [
+        user for user in state["users"]
+        if user.get("role") != "Private EV Student"
+        and user.get("username", "").lower() != "pstudent"
+        and not user.get("user_id", "").startswith("PSTU-")
+    ]
     return state["users"]
 
 
 def _generate_user_id(users: list[dict[str, str]], role: str) -> str:
     prefix = {
         ROLE_STUDENT: "STU",
-        ROLE_PRIVATE_EV_STUDENT: "PSTU",
         ROLE_OPERATOR: "OP",
     }.get(role, "STU")
     count = sum(1 for u in users if u["user_id"].startswith(f"{prefix}-")) + 1
@@ -348,17 +346,22 @@ def render_auth(
         if stored_user is not None:
             current_user = {**current_user, "display_name": stored_user["display_name"]}
             st.session_state[AUTH_USER_KEY] = current_user
-        if render_sidebar and current_user.get("role") == ROLE_OPERATOR:
-            with st.sidebar:
-                st.markdown("### Tài khoản")
-                st.info(
-                    f"**{current_user['display_name']}**\n\n"
-                    f"ID: `{current_user['user_id']}` · Role: `{current_user['role']}`"
-                )
-                if st.button("Sign Out", key="auth_sign_out_btn", **kw):
-                    sign_out()
-                    st.rerun()
-        return current_user
+        else:
+            # Invalidate any open session belonging to a removed legacy demo user.
+            st.session_state.pop(AUTH_USER_KEY, None)
+            current_user = None
+        if current_user is not None:
+            if render_sidebar and current_user.get("role") == ROLE_OPERATOR:
+                with st.sidebar:
+                    st.markdown("### Tài khoản")
+                    st.info(
+                        f"**{current_user['display_name']}**\n\n"
+                        f"ID: `{current_user['user_id']}` · Role: `{current_user['role']}`"
+                    )
+                    if st.button("Sign Out", key="auth_sign_out_btn", **kw):
+                        sign_out()
+                        st.rerun()
+            return current_user
 
     st.markdown(_AUTH_CSS, unsafe_allow_html=True)
     st.session_state.setdefault(AUTH_VIEW_KEY, "welcome")

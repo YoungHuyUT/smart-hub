@@ -92,23 +92,23 @@ class ExceptionFlowTests(unittest.TestCase):
         now = datetime.now().astimezone().replace(second=0, microsecond=0)
         start = now + timedelta(hours=1)
         end = start + timedelta(hours=1)
-        hold = parking.create_temporary_hold(self.state, "PS-001", "PSTU-001")
+        hold = parking.create_temporary_hold(self.state, "PS-001", "STU-001")
         owned = parking.confirm_parking_reservation(
-            self.state, hold["hold_id"], "PSTU-001", "59A-12345", start.isoformat(), end.isoformat()
+            self.state, hold["hold_id"], "STU-001", "59A-12345", start.isoformat(), end.isoformat()
         )
         for space in self.state["parking_spaces"]:
             if space["hub_id"] == hub_id and space["has_charger"]:
                 space["status"] = "RESERVED"
 
         self.assertTrue(charging.get_reference_point_ids(self.state, hub_id, start, end))
-        blocked = parking.get_charging_booking_option(self.state, "PSTU-002", hub_id, start, end)
+        blocked = parking.get_charging_booking_option(self.state, "STU-002", hub_id, start, end)
         self.assertEqual(blocked["reason"], "Hết ô đỗ hỗ trợ sạc")
         self.assertFalse(blocked["point_ids"])
 
-        option = parking.get_charging_booking_option(self.state, "PSTU-001", hub_id, start, end)
+        option = parking.get_charging_booking_option(self.state, "STU-001", hub_id, start, end)
         self.assertEqual(option["point_ids"], ["CP-001", "CP-002"])
         request = parking.request_charging_at_hub(
-            self.state, "PSTU-001", hub_id, "59A-12345", start.isoformat(), end.isoformat(), 30, 85,
+            self.state, "STU-001", hub_id, "59A-12345", start.isoformat(), end.isoformat(), 30, 85,
             preferred_point_id="CP-002",
         )
         self.assertEqual(len(self.state["parking_reservations"]), 1)
@@ -126,7 +126,7 @@ class ExceptionFlowTests(unittest.TestCase):
         requested_end = now + timedelta(hours=1)
         with patch.object(parking, "_now", return_value=now), patch.object(charging, "_now", return_value=now):
             request = parking.request_charging_at_hub(
-                self.state, "PSTU-001", "HUB-03", "59A-12345",
+                self.state, "STU-001", "HUB-03", "59A-12345",
                 requested_start.isoformat(), requested_end.isoformat(), 30, 85,
                 preferred_point_id="CP-009",
             )
@@ -146,7 +146,7 @@ class ExceptionFlowTests(unittest.TestCase):
         before = deepcopy(self.state)
         with self.assertRaisesRegex(ValueError, "Mức pin mục tiêu"):
             parking.request_charging_at_hub(
-                self.state, "PSTU-001", "HUB-03", "59A-12345", "07:00", "22:00", 95, 85,
+                self.state, "STU-001", "HUB-03", "59A-12345", "07:00", "22:00", 95, 85,
             )
         self.assertEqual(self.state, before)
 
@@ -157,7 +157,7 @@ class ExceptionFlowTests(unittest.TestCase):
         before = deepcopy(self.state)
         with self.assertRaisesRegex(ValueError, "trụ sạc khả dụng"):
             parking.request_charging_at_hub(
-                self.state, "PSTU-001", "HUB-03", "59A-12345",
+                self.state, "STU-001", "HUB-03", "59A-12345",
                 (datetime.now().astimezone() + timedelta(hours=1)).isoformat(),
                 (datetime.now().astimezone() + timedelta(hours=2)).isoformat(), 30, 85,
             )

@@ -17,7 +17,7 @@ Chạy ứng dụng bằng lệnh sau. Mở [ứng dụng cục bộ](http://127
 .\.venv\Scripts\python.exe -m streamlit run app.py --server.address 127.0.0.1 --server.port 8501
 ```
 
-- Dùng mật khẩu `123` cho cả `student`, `pstudent` và `operator`. Mở mỗi vai trò ở một tab trên cùng URL.
+- Dùng mật khẩu `123` cho cả `student` và `operator`. Mở mỗi vai trò ở một tab trên cùng URL.
 - Khởi động lại Streamlit trước khi chạy kịch bản từ đầu để lấy lại dữ liệu mẫu. Refresh trình duyệt chỉ tải lại giao diện.
 - Ghi các mã phiếu, xe, yêu cầu, lịch sạc, trụ và lệnh theo giá trị thực tế. Chọn **Trạm Ga Metro ĐHQG (HUB-01)** cho xe dùng chung và đổi trụ. Chọn **Trạm ĐH Bách Khoa (CS2)** (`HUB-03`) cho xe cá nhân. Tên trạm hiển thị giống nhau trên Student và Operator.
 - Check-in và bắt đầu sạc dựa trên giờ máy chạy server. Chọn ca bao gồm giờ hiện tại nếu cần kiểm tra check-in. Các ca đến mốc hết hạn hoặc đang sạc có kiểm thử tự động với đồng hồ cố định.
@@ -41,7 +41,7 @@ Chạy theo thứ tự dưới đây hoặc dùng lượt dữ liệu mới cho 
 | UI-02 | Operator đăng nhập rồi mở lần lượt 7 mục sidebar. Từ **Tổng quan mạng lưới**, mở một Hub, quay lại và bấm **Chạy What-if →**. | Sidebar chọn đúng mục. Tiêu đề, bộ chọn Hub, thẻ chỉ số và bảng hiển thị đọc được. Nút tắt chuyển đúng màn. |
 | E2E-01 · SUB-01 | Student lọc Hub còn xe, mở Metro và đặt xe. Đọc mã lấy xe. Nếu kiểm tra hủy phiếu, hủy rồi đặt lại để tiếp tục. | Phiếu `PENDING`, có mã lấy xe. Hủy giải phóng lượt đặt. |
 | E2E-02 · SUB-02 | Ở Metro, nhập mã sai thử một lần. Báo lỗi chiếc xe đang chọn, chọn xe khác, nhập mã đúng và xác nhận. Trả xe về Metro với pin **12%**. | Mã sai giữ phiếu. Xe lỗi bị cô lập mà phiếu vẫn dùng được. Nhận xe đóng phiếu đặt. Trả xe đóng chuyến, ghi ô trả và sinh yêu cầu sạc xe dùng chung. |
-| E2E-03 · SUB-03 | `pstudent` đặt ô có sạc tại Trạm ĐH Bách Khoa (CS2), ví dụ **P-41** nếu còn trống. Chọn ngày và ca đỗ, gửi yêu cầu sạc cùng ngày trong ca đỗ từ **30% lên 85%** và mở **Phiếu đỗ & Lịch sạc của tôi**. Check-in khi đang trong ca. | Có phiếu và yêu cầu `PENDING` liên kết cùng Hub. Check-in hợp lệ chuyển phiếu sang `IN_USE`. Check-in ngoài ca bị từ chối. |
+| E2E-03 · SUB-03 | `student` đặt ô có sạc tại Trạm ĐH Bách Khoa (CS2), ví dụ **P-41** nếu còn trống. Chọn ngày và ca đỗ, gửi yêu cầu sạc cùng ngày trong ca đỗ từ **30% lên 85%** và mở **Phiếu đỗ & Lịch sạc của tôi**. Check-in khi đang trong ca. | Có phiếu và yêu cầu `PENDING` liên kết cùng Hub. Check-in hợp lệ chuyển phiếu sang `IN_USE`. Check-in ngoài ca bị từ chối. |
 | E2E-04 · SUB-04 | Operator mở **Ưu tiên yêu cầu sạc** tại Metro. Bấm **Tạm ẩn** trên yêu cầu thiếu giờ cần xe, rồi **Hiện lại … yêu cầu đã tạm ẩn**. Sau đó chọn yêu cầu và **Lưu giờ cần xe** với một giờ trong tương lai. | Tạm ẩn chỉ đổi cách hiển thị trong phiên. Hiện lại khôi phục dòng. Bổ sung giờ đưa xe 12% vào nhóm dưới 30%. |
 | E2E-05 · SUB-04 | Mở **Lập lịch sạc** → **Lập phương án theo thứ tự ưu tiên** → **Lập tất cả đề xuất** → **Xác nhận phần khả thi**. Mở **Giám sát tài nguyên sạc**, chọn khoảng giờ giao với lịch, sau đó **Xem lịch hẹn**. | Phương án giữ chỗ sau xác nhận. Trụ và đỉnh công suất xuất hiện trong khung giờ. **Xem lịch hẹn** đưa đến danh sách lịch đã xác nhận tại cùng Hub. |
 | E2E-06 · SUB-04/05 | Trước khi phiên bắt đầu, Operator báo sự cố cho đúng trụ đã được phân bổ ở Metro. Từ hồ sơ sự cố mở **Lập lịch sạc**, bấm **Tìm trụ thay thế** rồi xác nhận. | Trụ cũ bị cô lập. Lịch giữ mã đến khi xác nhận phương án. Trụ được đổi nếu còn đáp ứng giờ và công suất. |

@@ -11,6 +11,11 @@ __pycache__/
 !.env.example
 .streamlit/secrets.toml
 
+# Local SQLite runtime databases and write-ahead logs
+data/*.sqlite
+data/*.sqlite-wal
+data/*.sqlite-shm
+
 # IDE
 .vscode/
 .idea/

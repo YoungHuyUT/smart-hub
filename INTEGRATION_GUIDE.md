@@ -17,7 +17,7 @@ py -m venv .venv
 .\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
-Tài khoản demo: `student` (Hồ Nguyễn Thùy Dung), `pstudent`, `operator`; mật khẩu `123`. Tài khoản demo chỉ phục vụ kiểm thử cục bộ.
+Tài khoản demo: `student` (Hồ Nguyễn Thùy Dung), `operator`; mật khẩu `123`. Student dùng được cả luồng **Đỗ & Sạc**; tài khoản demo `pstudent` đã được gỡ. Tài khoản demo chỉ phục vụ kiểm thử cục bộ.
 
 ## Kiểm tra
 

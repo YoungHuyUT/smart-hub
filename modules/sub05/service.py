@@ -195,20 +195,29 @@ def _hub_rows() -> list[dict[str, Any]]:
         transiting = sum(
             v["vehicle_id"] in in_transit and not v.get("incident_blocked") for v in vehicles
         )
-        available = student_hub["available_vehicle_count"]
+        api_vehicle_data = student_hub.get("vehicle_data_source") == "GBFS"
+        available = (
+            student_hub["display_available_vehicle_count"]
+            if api_vehicle_data else student_hub["available_vehicle_count"]
+        )
         pool = sum(v["vehicle_id"] not in in_transit for v in healthy_avail)
         held = max(0, min(int(hub.get("reserved_slot_count", 0)), pool))
 
         validity = hub_connection_validity(hub, now)
         reliable = validity == "VALID"
         charging_validity = hub_validity(state, hub, now)
-        total_vehicles = student_hub["total_vehicle_count"]
+        total_vehicles = (
+            student_hub["display_total_vehicle_count"]
+            if api_vehicle_data else student_hub["total_vehicle_count"]
+        )
         incoming_by_status = incoming.get(hid, {})
         preparing = incoming_by_status.get(DISPATCH_PREPARING, 0)
         on_the_way = incoming_by_status.get(DISPATCH_TRANSITING, 0)
         needs_review = incoming_by_status.get("needs_review", 0)
         shortage = _vehicles_needed(available, total_vehicles) if reliable else 0
         uncovered = max(0, shortage - preparing - on_the_way)
+        parking_api = student_hub.get("parking_data_source") == "GBFS"
+        charger_api = student_hub.get("charger_data_source") == "Plug Charging"
         metrics = {
             "vehicles": {
                 **_metric(available, total_vehicles, reliable=reliable),
@@ -220,13 +229,13 @@ def _hub_rows() -> list[dict[str, Any]]:
                 "on_the_way": on_the_way,
             },
             "parking": _metric(
-                student_hub["available_parking_space_count"],
-                student_hub["total_parking_space_count"],
+                student_hub["display_available_parking_space_count"] if parking_api else student_hub["available_parking_space_count"],
+                student_hub["display_total_parking_space_count"] if parking_api else student_hub["total_parking_space_count"],
                 reliable=reliable,
             ),
             "charging": _metric(
-                student_hub["available_charging_point_count"],
-                student_hub["total_charging_point_count"],
+                student_hub["display_available_charging_point_count"] if charger_api else student_hub["available_charging_point_count"],
+                student_hub["display_total_charging_point_count"] if charger_api else student_hub["total_charging_point_count"],
                 reliable=charging_validity == "VALID",
             ),
         }
@@ -447,6 +456,18 @@ def get_hub_detail(hub_id: str) -> dict[str, Any] | None:
         )
     vehicles.sort(key=lambda v: (rank.get(v["status"], 9), -v["battery_level"]))
 
+    from modules.sensors import service as sensor_service
+    gbfs_vehicles = sensor_service.get_gbfs_vehicles_for_hub(hub_id)
+    if gbfs_vehicles:
+        held = sensor_service.get_operational_vehicle_metrics().get(hub_id, {}).get(
+            "local_reserved_vehicles", 0
+        )
+        for vehicle in gbfs_vehicles:
+            if held and vehicle["status"] == "AVAILABLE":
+                vehicle["status"] = "RESERVED"
+                held -= 1
+        vehicles = gbfs_vehicles
+
     points = [
         {
             "point_id": c["charging_point_id"],
@@ -461,6 +482,16 @@ def get_hub_detail(hub_id: str) -> dict[str, Any] | None:
         for c in state["charging_points"]
         if c["hub_id"] == hub_id
     ]
+    plug_connectors = sensor_service.get_plug_connectors_for_hub(hub_id)
+    if plug_connectors:
+        held_connectors = sensor_service.get_operational_charger_metrics().get(hub_id, {}).get(
+            "local_reserved_connectors", 0
+        )
+        for connector in plug_connectors:
+            if held_connectors and connector["status"] == "AVAILABLE":
+                connector["status"] = "RESERVED"
+                held_connectors -= 1
+        points = plug_connectors
     spaces_total = row["parking"]["total"]
     unavailable = spaces_total - row["parking"]["free"]
     return {
@@ -1041,7 +1072,7 @@ def _impact_and_action(info: dict[str, Any], hub: dict[str, Any]) -> tuple[str, 
     return impact, {"label": "Tổng quan mạng lưới", "target": "overview"}, affected_ids
 
 
-@atomic
+@atomic(read_only=True)
 def get_incident_views(include_resolved: bool = False, *, hubs=None) -> list[dict[str, Any]]:
     """Incidents enriched for display, most severe and newest first."""
     rank = {SEVERITY_HIGH: 0, SEVERITY_MEDIUM: 1, SEVERITY_LOW: 2}
