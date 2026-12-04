@@ -3,6 +3,7 @@
 from copy import deepcopy
 from datetime import datetime, timedelta
 import unittest
+from tests.sqlite_fixtures import SQLiteTestCase
 from unittest.mock import patch
 
 from modules.sub01 import service as discovery
@@ -14,10 +15,10 @@ from modules.sub06 import service as simulation
 from shared.state import available_vehicle, free_spaces, get_sandbox_store, reset_state
 
 
-class ExceptionFlowTests(unittest.TestCase):
+class ExceptionFlowTests(SQLiteTestCase):
 
     def setUp(self):
-        self.state = reset_state()
+        super().setUp()
 
     def start_trip(self):
         reservation = discovery.create_reservation(self.state, "STU-001", "HUB-01")
@@ -35,7 +36,8 @@ class ExceptionFlowTests(unittest.TestCase):
 
     def test_point_disconnection_does_not_disable_shared_vehicle_booking(self):
         point = self.state["charging_points"][0]
-        point["data_validity"] = "DISCONNECTED"
+        with self.edit_state():
+            point["data_validity"] = "DISCONNECTED"
         hub = discovery.get_hub_details(self.state, "HUB-01")
         self.assertTrue(hub["can_accept_reservation"])
         self.assertEqual(hub["available_charging_point_count"], 1)
@@ -67,7 +69,7 @@ class ExceptionFlowTests(unittest.TestCase):
         success = trips.return_vehicle(*arguments)
         self.assertTrue(success["ok"])
         self.assertEqual(success["trip"]["returned_space_id"], original_space)
-        self.assertEqual(vehicle["status"], "CHARGING")
+        self.assertEqual(self.record("vehicles", "vehicle_id", vehicle["vehicle_id"])["status"], "CHARGING")
         self.assertTrue(trips.return_vehicle(*arguments)["ok"])
         self.assertEqual(self.spaces_for(vehicle), [original_space])
         self.assertEqual(len(self.state["shared_charging_requests"]), 1)
@@ -96,9 +98,10 @@ class ExceptionFlowTests(unittest.TestCase):
         owned = parking.confirm_parking_reservation(
             self.state, hold["hold_id"], "STU-001", "59A-12345", start.isoformat(), end.isoformat()
         )
-        for space in self.state["parking_spaces"]:
-            if space["hub_id"] == hub_id and space["has_charger"]:
-                space["status"] = "RESERVED"
+        with self.edit_state():
+            for space in self.state["parking_spaces"]:
+                if space["hub_id"] == hub_id and space["has_charger"]:
+                    space["status"] = "RESERVED"
 
         self.assertTrue(charging.get_reference_point_ids(self.state, hub_id, start, end))
         blocked = parking.get_charging_booking_option(self.state, "STU-002", hub_id, start, end)
@@ -151,9 +154,10 @@ class ExceptionFlowTests(unittest.TestCase):
         self.assertEqual(self.state, before)
 
     def test_no_usable_charging_point_rejects_automatic_booking(self):
-        for point in self.state["charging_points"]:
-            if point["hub_id"] == "HUB-03":
-                point["data_validity"] = "DISCONNECTED"
+        with self.edit_state():
+            for point in self.state["charging_points"]:
+                if point["hub_id"] == "HUB-03":
+                    point["data_validity"] = "DISCONNECTED"
         before = deepcopy(self.state)
         with self.assertRaisesRegex(ValueError, "trụ sạc khả dụng"):
             parking.request_charging_at_hub(
@@ -176,7 +180,8 @@ class ExceptionFlowTests(unittest.TestCase):
         sid = confirmed["schedule_id"]
         original_point = next(p for p in self.state["charging_points"]
                               if p["charging_point_id"] == confirmed["charging_point_id"])
-        original_point["data_validity"] = "DISCONNECTED"
+        with self.edit_state():
+            original_point["data_validity"] = "DISCONNECTED"
         with patch.object(charging, "_now", return_value=start + timedelta(seconds=1)):
             resources = charging.get_charging_resources(self.state, "HUB-01")
             self.assertTrue(resources["schedules"][0]["needs_reschedule"])
@@ -192,8 +197,9 @@ class ExceptionFlowTests(unittest.TestCase):
     def test_incoming_dispatch_covers_shortage_without_marking_vehicle_available(self):
         hub_id = "HUB-02"
         healthy = operations.get_transferable_vehicles(hub_id)["vehicles"]
-        for vehicle in healthy[3:]:
-            vehicle["status"] = "UNAVAILABLE"
+        with self.edit_state():
+            for vehicle in healthy[3:]:
+                vehicle["status"] = "UNAVAILABLE"
         incident = operations.create_or_update_incident(healthy[0]["vehicle_id"], "Lỗi xe")["incident"]
 
         def shortage_state():
@@ -267,8 +273,9 @@ class ExceptionFlowTests(unittest.TestCase):
 
     def test_bad_charger_telemetry_only_pauses_charging_alerts(self):
         hub_id = "HUB-04"
-        point = next(cp for cp in self.state["charging_points"] if cp["hub_id"] == hub_id)
-        point["data_validity"] = "DISCONNECTED"
+        with self.edit_state():
+            point = next(cp for cp in self.state["charging_points"] if cp["hub_id"] == hub_id)
+            point["data_validity"] = "DISCONNECTED"
         hub = operations.get_hub_detail(hub_id)
         self.assertEqual(hub["charging_points"][0]["status"], "DISCONNECTED")
         self.assertFalse(hub["summary"]["stale"])
@@ -277,7 +284,8 @@ class ExceptionFlowTests(unittest.TestCase):
         self.assertEqual({a["action"] for a in alerts}, {"dispatch", "charging"})
 
         hub_record = next(row for row in self.state["hubs"] if row["hub_id"] == hub_id)
-        hub_record["data_validity"] = "STALE"
+        with self.edit_state():
+            hub_record["data_validity"] = "STALE"
         result = operations.create_dispatch_order("HUB-01", hub_id, quantities={"ELECTRIC_BICYCLE": 1})
         self.assertFalse(result["ok"])
         self.assertIn("dữ liệu mới", result["message"])
@@ -287,14 +295,15 @@ class ExceptionFlowTests(unittest.TestCase):
         vehicle = next(v for v in operations.get_transferable_vehicles("HUB-02")["vehicles"] if self.spaces_for(v))
         order = operations.create_dispatch_order("HUB-02", "HUB-01", [vehicle["vehicle_id"]])["order"]
         self.assertTrue(operations.depart_dispatch_order(order["order_id"])["ok"])
-        self.assertEqual(vehicle["status"], "TRANSITING")
+        self.assertEqual(self.record("vehicles", "vehicle_id", vehicle["vehicle_id"])["status"], "TRANSITING")
         self.assertFalse(self.spaces_for(vehicle))
-        order["eta"] = (datetime.now().astimezone() - timedelta(minutes=1)).isoformat()
+        with self.edit_state():
+            order["eta"] = (datetime.now().astimezone() - timedelta(minutes=1)).isoformat()
         operations.refresh()
         self.assertEqual(order["status"], "TRANSITING")
         self.assertTrue(operations.complete_dispatch_order(order["order_id"])["ok"])
-        self.assertEqual(vehicle["hub_id"], "HUB-01")
-        self.assertEqual(vehicle["status"], "AVAILABLE")
+        self.assertEqual(self.record("vehicles", "vehicle_id", vehicle["vehicle_id"])["hub_id"], "HUB-01")
+        self.assertEqual(self.record("vehicles", "vehicle_id", vehicle["vehicle_id"])["status"], "AVAILABLE")
         self.assertEqual(self.spaces_for(vehicle), order["space_ids"])
 
     def test_second_vehicle_failure_does_not_commit_first_vehicle(self):
@@ -357,6 +366,7 @@ class ExceptionFlowTests(unittest.TestCase):
         with self.assertRaisesRegex(simulation.SimulationInputError, "vehicles"):
             simulation.start_simulation("metro_demand_surge", {"base_demand": 6, "increase_percent": 100}, snapshot)
         self.assertFalse(get_sandbox_store()["sessions"])
-        self.state["vehicles"][0] = None
+        with self.edit_state():
+            self.state["vehicles"][0] = None
         with self.assertRaisesRegex(simulation.SimulationInputError, "vehicles"):
             simulation.get_network_snapshot(self.state, "HUB-01")

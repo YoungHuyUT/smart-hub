@@ -5,6 +5,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta
 from threading import Event
 import unittest
+from tests.sqlite_fixtures import SQLiteTestCase
 from unittest.mock import patch
 
 from modules.sub01 import service as discovery
@@ -13,12 +14,12 @@ from modules.sub03 import service as parking
 from modules.sub04 import service as charging
 from modules.sub05 import service as operations
 from modules.sub06 import service as simulation
-from shared.state import get_sandbox_store, reset_state
+from shared.state import get_sandbox_store, get_state, reset_state
 
 
-class ChargingAndParkingRegressions(unittest.TestCase):
+class ChargingAndParkingRegressions(SQLiteTestCase):
     def setUp(self):
-        self.state = reset_state()
+        super().setUp()
         self.now = datetime.now().astimezone().replace(second=0, microsecond=0)
         self.end = self.now + timedelta(hours=2)
         for service in (charging, parking):
@@ -72,12 +73,13 @@ class ChargingAndParkingRegressions(unittest.TestCase):
             ("R05", 30, "10:00", "06:40"),
             ("R06", None, "10:30", "06:30"),
         ]
-        for request_id, battery, departure, created in data:
-            self.state["charging_requests"].append({
-                "request_id": request_id, "hub_id": "HUB-01", "status": "PENDING",
-                "current_battery": battery, "departure_time": departure,
-                "created_at": f"2026-05-01T{created}:00", "end_time": "10:00",
-            })
+        with self.edit_state():
+            for request_id, battery, departure, created in data:
+                self.state["charging_requests"].append({
+                    "request_id": request_id, "hub_id": "HUB-01", "status": "PENDING",
+                    "current_battery": battery, "departure_time": departure,
+                    "created_at": f"2026-05-01T{created}:00", "end_time": "10:00",
+                })
         ranked, incomplete = charging.prioritize_charging_requests(self.state, "HUB-01")
         self.assertEqual([row["request_id"] for row in ranked], ["R01", "R02", "R03", "R04", "R05"])
         self.assertEqual([row["request_id"] for row in incomplete], ["R06"])
@@ -202,10 +204,11 @@ class ChargingAndParkingRegressions(unittest.TestCase):
 
     def test_read_only_window_and_confirm_only_feasible_requests(self):
         hub_id = "HUB-01"
-        self.state["hubs"][0]["charging_capacity_kw"] = 6
-        points = [p for p in self.state["charging_points"] if p["hub_id"] == hub_id]
-        for point in points[:3]:
-            point.update(status="AVAILABLE", power_kw=3)
+        with self.edit_state():
+            self.state["hubs"][0]["charging_capacity_kw"] = 6
+            points = [p for p in self.state["charging_points"] if p["hub_id"] == hub_id]
+            for point in points[:3]:
+                point.update(status="AVAILABLE", power_kw=3)
         window = (self.now + timedelta(hours=1), self.end)
 
         def request(vehicle, battery):
@@ -224,14 +227,16 @@ class ChargingAndParkingRegressions(unittest.TestCase):
         self.assertEqual(self.state, before)
 
         winner, waiting = request("EV-002", 10), request("EV-003", 35)
-        for req in self.state["shared_charging_requests"][1:]:
-            req.update(start_time=window[0].isoformat(), end_time=window[1].isoformat())
+        with self.edit_state():
+            for req in self.state["shared_charging_requests"][1:]:
+                req.update(start_time=window[0].isoformat(), end_time=window[1].isoformat())
         drafts, reasons = charging.propose_queue(self.state, hub_id)
         self.assertEqual([row["request_id"] for row in drafts], [winner])
         self.assertIn("công suất", reasons[waiting])
 
         confirmed = charging.confirm_charging_plan(self.state, drafts, "K-CONF-01")
-        self.assertEqual(charging.confirm_charging_plan(self.state, drafts, "K-CONF-01"), confirmed)
+        with patch("shared.state._STORE", {}):
+            self.assertEqual(charging.confirm_charging_plan(get_state(), drafts, "K-CONF-01"), confirmed)
         self.assertEqual(len(self.state["charging_schedules"]), 2)
         self.assertEqual(charging.get_pending_charging_requests(self.state, hub_id)[0]["request_id"], waiting)
         self.assertEqual(charging.monitor_window(self.state, hub_id, *window)[1], 6)
@@ -247,6 +252,24 @@ class ChargingAndParkingRegressions(unittest.TestCase):
         with self.assertRaises(ValueError):
             charging.confirm_charging_plan(self.state, drafts, "K-STALE")
         self.assertEqual(self.state, before)
+
+    def test_dispatch_retry_after_reloading_sqlite_returns_the_original_order(self):
+        args = {
+            "source_hub_id": "HUB-01",
+            "target_hub_id": "HUB-02",
+            "quantities": {"ELECTRIC_BICYCLE": 1},
+            "created_by": "OP-001",
+            "idempotency_key": "dispatch-retry",
+        }
+        original = operations.create_dispatch_order(**args)
+        self.assertTrue(original["ok"], original)
+        with patch("shared.state._STORE", {}):
+            retry = operations.create_dispatch_order(**args)
+            self.assertTrue(retry["ok"], retry)
+            self.assertEqual(retry["order"], original["order"])
+            self.assertEqual(len(get_state()["dispatch_orders"]), 1)
+            mismatch = operations.create_dispatch_order(**(args | {"quantities": {"ELECTRIC_BICYCLE": 2}}))
+            self.assertFalse(mismatch["ok"], mismatch)
 
     def test_dispatch_revalidates_hub_connection_at_creation_and_arrival(self):
         vehicle = operations.get_transferable_vehicles("HUB-01")["vehicles"][0]
@@ -271,9 +294,9 @@ class ChargingAndParkingRegressions(unittest.TestCase):
         self.assertEqual(vehicle["hub_id"], "HUB-01")
 
 
-class SharedNetworkMetricsRegressions(unittest.TestCase):
+class SharedNetworkMetricsRegressions(SQLiteTestCase):
     def setUp(self):
-        self.state = reset_state()
+        super().setUp()
 
     def assert_operator_counts_match_student(self):
         student = {row["hub_id"]: row for row in discovery.get_hub_list(self.state)}
@@ -302,7 +325,7 @@ class SharedNetworkMetricsRegressions(unittest.TestCase):
         self.assert_operator_counts_match_student()
 
 
-class SimulationRegressions(unittest.TestCase):
+class SimulationRegressions(SQLiteTestCase):
     def test_cancel_running_session_discards_result_and_leaves_operational_state(self):
         state = reset_state()
         before = deepcopy(state)

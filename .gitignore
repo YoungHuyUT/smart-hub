@@ -15,6 +15,8 @@ __pycache__/
 data/*.sqlite
 data/*.sqlite-wal
 data/*.sqlite-shm
+data/sensor_telemetry_runtime.csv
+data/demo-mvp/
 
 # IDE
 .vscode/

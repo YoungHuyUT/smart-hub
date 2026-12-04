@@ -12,7 +12,7 @@ from pathlib import Path
 from threading import Event, Lock, Thread
 from typing import Any, Protocol
 
-from shared.state import atomic, available_vehicle, get_state, incoming_spaces, point_validity
+from shared.state import atomic, data_directory, get_state
 
 
 class SensorAdapter(Protocol):
@@ -75,7 +75,7 @@ _AUTO_REFRESH_SCHEDULER_STARTED = False
 
 
 def _csv_path() -> Path:
-    return Path(__file__).resolve().parents[2] / "data" / "sensor_telemetry_log.csv"
+    return data_directory() / "sensor_telemetry_runtime.csv"
 
 
 def get_csv_content() -> str:
@@ -641,189 +641,6 @@ def _scale_gbfs_vehicle_events(events: list[dict[str, Any]]) -> tuple[list[dict[
     return _sample_entity_events(events, entity_type="vehicle", ratio=DEMO_SENSOR_SCALE_RATIO)
 
 
-def get_gbfs_vehicles_for_hub(hub_id: str) -> list[dict[str, Any]]:
-    """Return the scaled real GBFS vehicle records shown in Operator Hub detail."""
-    snapshots = _latest_sensor_snapshots(get_state())
-    snapshot = snapshots.get("GBFS", {})
-    vehicles = []
-    for entity in snapshot.get("entities", []):
-        if entity.get("hub_id") != hub_id or entity.get("entity_type") != "vehicle":
-            continue
-        metrics = entity.get("metrics", {})
-        provider_status = metrics.get("vehicle_status")
-        status = {
-            "AVAILABLE": "AVAILABLE",
-            "RESERVED": "RESERVED",
-            "UNAVAILABLE": "UNAVAILABLE",
-        }.get(provider_status, "UNKNOWN")
-        battery = metrics.get("battery_level")
-        vehicles.append({
-            "vehicle_id": entity.get("source_entity_id") or "GBFS vehicle",
-            # Provider-specific classes (for example dott_scooter) are not
-            # part of this Vietnamese demo's vehicle taxonomy.
-            "vehicle_type": "Xe điện",
-            "battery_level": battery,
-            "status": status,
-            "location": "",
-            "sensor_sample": True,
-            "sensor_range_meters": metrics.get("range_meters"),
-            "sensor_observed_at": entity.get("observed_at"),
-            "sensor_received_at": entity.get("received_at") or snapshot.get("captured_at"),
-        })
-    vehicles.sort(key=lambda vehicle: vehicle["vehicle_id"])
-    for index, vehicle in enumerate(vehicles, start=1):
-        # The feed has no per-vehicle parking bay in the local Hub; show a
-        # clear sequential demo position instead of claiming a source location.
-        vehicle["location"] = f"Vị trí đỗ {index:02d}"
-    return vehicles
-
-
-def get_plug_connectors_for_hub(hub_id: str) -> list[dict[str, Any]]:
-    """Return the sampled real Plug Charging connector records for a local Hub."""
-    snapshots = _latest_sensor_snapshots(get_state())
-    snapshot = snapshots.get("Plug Charging", {})
-    connectors = []
-    for entity in snapshot.get("entities", []):
-        if entity.get("hub_id") != hub_id or entity.get("entity_type") != "charging_point":
-            continue
-        metrics = entity.get("metrics", {})
-        provider_status = metrics.get("connector_status", "UNKNOWN")
-        status = {
-            "AVAILABLE": "AVAILABLE", "IN_USE": "IN_USE", "RESERVED": "RESERVED",
-            "UNAVAILABLE": "UNAVAILABLE", "UNKNOWN": "UNKNOWN",
-        }.get(provider_status, "UNKNOWN")
-        connectors.append({
-            "point_id": entity.get("source_entity_id") or "Plug connector",
-            "label": f"Plug · {entity.get('source_entity_id') or 'EVSE'}",
-            "power_kw": metrics.get("rated_power", 0),
-            "status": status,
-            "sensor_sample": True,
-            "sensor_observed_at": entity.get("observed_at"),
-            "sensor_received_at": entity.get("received_at") or snapshot.get("captured_at"),
-        })
-    return sorted(connectors, key=lambda connector: connector["point_id"])
-
-
-def _project_sample_snapshot(events: list[dict[str, Any]], state: dict[str, Any]) -> None:
-    """Project foreign live telemetry onto stable local demo resource IDs."""
-    received_at = datetime.now().astimezone().isoformat(timespec="seconds")
-    charger_numbers = []
-    for point in state.get("charging_points", []):
-        try:
-            charger_numbers.append(int(str(point.get("charging_point_id", "")).removeprefix("CP-")))
-        except ValueError:
-            continue
-    next_charger_number = max(charger_numbers, default=0) + 1
-    latest: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
-    for event in events:
-        kind = event.get("entity_type")
-        if kind not in {"vehicle", "charging_point"} or not event.get("hub_id"):
-            continue
-        key = (
-            str(event["hub_id"]), kind, str(event.get("source", "")),
-            str(event.get("source_entity_id") or event.get("entity_id")),
-            str(event.get("metric", "")),
-        )
-        previous = latest.get(key)
-        if previous is None or str(event.get("observed_at") or "") >= str(previous.get("observed_at") or ""):
-            latest[key] = event
-
-    grouped: dict[tuple[str, str, str, str], dict[str, Any]] = {}
-    for (hub_id, kind, source, source_id, metric), event in latest.items():
-        entity = grouped.setdefault((hub_id, kind, source, source_id), {
-            "hub_id": hub_id, "kind": kind, "source": source,
-            "source_id": source_id, "metrics": {}, "observed_at": event.get("observed_at"),
-            "received_at": event.get("received_at"),
-            "quality": event.get("quality", "VALID"),
-        })
-        entity["metrics"][metric] = event.get("value")
-        entity["observed_at"] = max(str(entity.get("observed_at") or ""), str(event.get("observed_at") or "")) or None
-        entity["received_at"] = max(str(entity.get("received_at") or ""), str(event.get("received_at") or "")) or None
-
-    for hub_id in sorted({item["hub_id"] for item in grouped.values()}):
-        for kind, resources, id_field in (
-            ("vehicle", state["vehicles"], "vehicle_id"),
-            ("charging_point", state["charging_points"], "charging_point_id"),
-        ):
-            samples = sorted(
-                (item for item in grouped.values() if item["hub_id"] == hub_id and item["kind"] == kind),
-                key=lambda item: (item["source"], item["source_id"]),
-            )
-            locals_ = sorted(
-                (item for item in resources if item["hub_id"] == hub_id),
-                key=lambda item: item[id_field],
-            )
-            if kind == "charging_point" and len(samples) > len(locals_):
-                for sample in samples[len(locals_):]:
-                    provider_status = sample["metrics"].get("connector_status", "UNKNOWN")
-                    power = sample["metrics"].get("rated_power")
-                    if not isinstance(power, (int, float)) or isinstance(power, bool) or power <= 0:
-                        local_powers = [
-                            point.get("power_kw", 0) for point in locals_
-                            if isinstance(point.get("power_kw"), (int, float))
-                        ]
-                        power = sum(local_powers) / len(local_powers) if local_powers else 0.0
-                    generated = {
-                        "charging_point_id": f"CP-{next_charger_number:03d}",
-                        "hub_id": hub_id,
-                        "status": provider_status if provider_status in {
-                            "AVAILABLE", "IN_USE", "UNAVAILABLE", "RESERVED"
-                        } else "UNAVAILABLE",
-                        "power_kw": round(float(power), 3),
-                        "sensor_generated_alias": True,
-                    }
-                    resources.append(generated)
-                    locals_.append(generated)
-                    next_charger_number += 1
-            for local, sample in zip(locals_, samples):
-                if kind == "vehicle":
-                    active_trip = any(
-                        trip.get("vehicle_id") == local[id_field] and trip.get("is_active")
-                        for trip in state.get("trips", [])
-                    )
-                    active_dispatch = any(
-                        order.get("status") in {"PREPARING", "TRANSITING"}
-                        and local[id_field] in order.get("vehicle_ids", [])
-                        for order in state.get("dispatch_orders", [])
-                    )
-                    protected = local.get("incident_blocked") or active_trip or active_dispatch
-                    if not protected:
-                        battery = sample["metrics"].get("battery_level")
-                        if isinstance(battery, (int, float)) and not isinstance(battery, bool):
-                            local["battery_level"] = round(float(battery), 1)
-                        provider_status = sample["metrics"].get("vehicle_status")
-                        if provider_status in {"AVAILABLE", "RESERVED", "UNAVAILABLE"}:
-                            # The shared vehicle lifecycle has no RESERVED state; keep it unavailable for pickup.
-                            local["status"] = "UNAVAILABLE" if provider_status == "RESERVED" else provider_status
-                        local["sensor_range_meters"] = sample["metrics"].get("range_meters")
-                else:
-                    active_schedule = any(
-                        schedule.get("charging_point_id") == local[id_field]
-                        and schedule.get("status") in {"CONFIRMED", "IN_USE"}
-                        for schedule in state.get("charging_schedules", [])
-                    )
-                    protected = local.get("incident_blocked") or local.get("allocation_blocked") or active_schedule
-                    if not protected:
-                        provider_status = sample["metrics"].get("connector_status")
-                        if provider_status in {"AVAILABLE", "IN_USE", "UNAVAILABLE", "RESERVED"}:
-                            local["status"] = provider_status
-                        power = sample["metrics"].get("rated_power")
-                        if isinstance(power, (int, float)) and not isinstance(power, bool) and power > 0:
-                            local["power_kw"] = round(float(power), 3)
-                local.update({
-                    "sensor_sample": True,
-                    "sensor_source": sample["source"],
-                    "sensor_source_hub_id": next((event.get("source_hub_id") for event in events
-                        if event.get("source_entity_id") == sample["source_id"] and event.get("source") == sample["source"]), None),
-                    "sensor_source_entity_id": sample["source_id"],
-                    "sensor_provider_status": sample["metrics"].get("vehicle_status", sample["metrics"].get("connector_status")),
-                    "sensor_observed_at": sample.get("observed_at"),
-                    "sensor_received_at": sample.get("received_at") or received_at,
-                    "sensor_quality": sample.get("quality", "VALID"),
-                    "sensor_mapping": "foreign live sample mapped to local Hub",
-                })
-
-
 @atomic
 def _persist_events(incoming: list[dict[str, Any]]) -> int:
     state = get_state()
@@ -834,7 +651,7 @@ def _persist_events(incoming: list[dict[str, Any]]) -> int:
             continue
         accepted_events.append({**event, "received_at": received_at})
     if not accepted_events:
-        # Keep the last provider snapshot and projected state already stored in SQLite.
+        # Keep the last valid provider snapshot already stored in SQLite.
         return 0
     path = _csv_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -849,7 +666,6 @@ def _persist_events(incoming: list[dict[str, Any]]) -> int:
     if len(events) > 500:
         del events[:-500]
     _store_sensor_snapshots(accepted_events, state)
-    _project_sample_snapshot(accepted_events, state)
     return len(accepted_events)
 
 
@@ -881,7 +697,7 @@ def collect_live(
     plug_location_map: dict[str, str] | None = None,
     _from_scheduler: bool = False,
 ) -> dict[str, Any]:
-    """Fetch providers concurrently, normalize telemetry, and project it to local demo resources."""
+    """Fetch provider samples for observation and keep operational records separate."""
     from modules.sensors.gbfs import read_feed as read_gbfs
     from modules.sensors.http import SensorSourceError
     from modules.sensors.plug_ocpi import read_feed as read_plug
@@ -1120,148 +936,3 @@ def _build_hub_summaries(snapshots: dict[str, Any]) -> dict[str, dict[str, Any]]
             required_freshness.append(summary["connector_fresh"])
         summary["fresh"] = bool(required_freshness) and all(required_freshness)
     return summaries
-
-
-@atomic(read_only=True)
-def get_operational_vehicle_metrics() -> dict[str, dict[str, Any]]:
-    """Return the single vehicle count view shared by Student and Operator UIs.
-
-    GBFS supplies the demo inventory when present. Active reservations created in
-    the local operational database are overlaid on that read-only feed. Without a
-    GBFS snapshot, both interfaces fall back to the same local fleet calculation.
-    """
-    state = get_state()
-    provider_summaries = get_hub_summaries()
-    now = datetime.now().astimezone()
-    active_reservations: dict[str, int] = {}
-    for reservation in state.get("reservations", []):
-        if reservation.get("status") != "PENDING":
-            continue
-        try:
-            expiry = datetime.fromisoformat(str(reservation.get("expires_at")))
-            compare_now = now if expiry.tzinfo else now.replace(tzinfo=None)
-            if expiry <= compare_now:
-                continue
-        except (TypeError, ValueError):
-            pass
-        hub_id = reservation.get("hub_id")
-        if hub_id:
-            active_reservations[hub_id] = active_reservations.get(hub_id, 0) + 1
-
-    result: dict[str, dict[str, Any]] = {}
-    for hub in state.get("hubs", []):
-        hub_id = hub["hub_id"]
-        external = provider_summaries.get(hub_id, {})
-        raw_available = int(external.get("available_vehicles", 0))
-        requested_holds = active_reservations.get(hub_id, 0)
-        if external.get("vehicle_total", 0):
-            total = int(external["vehicle_total"])
-            source = "GBFS"
-        else:
-            local_vehicles = [vehicle for vehicle in state.get("vehicles", []) if vehicle["hub_id"] == hub_id]
-            raw_available = sum(available_vehicle(state, vehicle) for vehicle in local_vehicles)
-            total = len(local_vehicles)
-            source = "LOCAL"
-        held = min(requested_holds, raw_available)
-        result[hub_id] = {
-            "vehicle_total": total,
-            "available_vehicles": max(0, raw_available - held),
-            "reserved_vehicles": int(external.get("reserved_vehicles", 0)) + held,
-            "local_reserved_vehicles": held,
-            "source": source,
-            "battery_average": external.get("battery_average"),
-            "fresh": external.get("vehicle_fresh", False) if source == "GBFS" else None,
-        }
-    return result
-
-
-@atomic(read_only=True)
-def get_operational_charger_metrics() -> dict[str, dict[str, Any]]:
-    """Return Plug or local charger counts with the same active-booking overlay."""
-    state = get_state()
-    provider_summaries = get_hub_summaries()
-    now = datetime.now().astimezone()
-    point_hubs = {
-        point["charging_point_id"]: point["hub_id"]
-        for point in state.get("charging_points", [])
-    }
-    active_by_hub: dict[str, set[str]] = {}
-    for schedule in state.get("charging_schedules", []):
-        if schedule.get("status") not in {"CONFIRMED", "IN_USE"}:
-            continue
-        point_id = schedule.get("charging_point_id")
-        hub_id = schedule.get("hub_id") or point_hubs.get(point_id)
-        try:
-            end_time = datetime.fromisoformat(str(schedule.get("end_time")))
-            compare_now = now if end_time.tzinfo else now.replace(tzinfo=None)
-            if end_time <= compare_now:
-                continue
-        except (TypeError, ValueError):
-            pass
-        if hub_id and point_id:
-            active_by_hub.setdefault(hub_id, set()).add(point_id)
-
-    result: dict[str, dict[str, Any]] = {}
-    for hub in state.get("hubs", []):
-        hub_id = hub["hub_id"]
-        external = provider_summaries.get(hub_id, {})
-        if external.get("connector_total", 0):
-            raw_available = int(external.get("available_connectors", 0))
-            held = min(len(active_by_hub.get(hub_id, set())), raw_available)
-            result[hub_id] = {
-                "connector_total": int(external["connector_total"]),
-                "available_connectors": max(0, raw_available - held),
-                "reserved_connectors": int(external.get("reserved_connectors", 0)) + held,
-                "local_reserved_connectors": held,
-                "source": "Plug Charging",
-                "fresh": external.get("connector_fresh", False),
-            }
-            continue
-
-        local_points = [point for point in state.get("charging_points", []) if point["hub_id"] == hub_id]
-        available = sum(
-            point.get("status") == "AVAILABLE"
-            and not point.get("incident_blocked")
-            and not point.get("allocation_blocked")
-            and point_validity(point) == "VALID"
-            for point in local_points
-        )
-        reserved = sum(point.get("status") == "RESERVED" for point in local_points)
-        in_use = sum(point.get("status") == "IN_USE" for point in local_points)
-        result[hub_id] = {
-            "connector_total": len(local_points),
-            "available_connectors": available,
-            "reserved_connectors": reserved + len(active_by_hub.get(hub_id, set())),
-            "local_reserved_connectors": len(active_by_hub.get(hub_id, set())),
-            "source": "LOCAL",
-            "fresh": None,
-            "in_use_connectors": in_use,
-        }
-    return result
-
-
-@atomic(read_only=True)
-def get_operational_parking_metrics() -> dict[str, dict[str, Any]]:
-    """Return the fixed local parking inventory, overlaying holds consistently."""
-    state = get_state()
-    result = {}
-    for hub in state.get("hubs", []):
-        hub_id = hub["hub_id"]
-        # Parking is a fixed demo inventory because the selected vehicle API
-        # does not expose reliable per-Hub parking-space telemetry.
-        spaces = [space for space in state.get("parking_spaces", []) if space.get("hub_id") == hub_id]
-        held_ids = {hold.get("space_id") for hold in state.get("temporary_holds", [])}
-        held_ids.update(incoming_spaces(state))
-        available = sum(
-            space.get("status") == "AVAILABLE"
-            and not space.get("incident_blocked")
-            and space.get("space_id") not in held_ids
-            for space in spaces
-        )
-        result[hub_id] = {
-            "parking_total": len(spaces),
-            "available_spaces": available,
-            "source": "LOCAL_FIXED",
-            "fresh": None,
-        }
-    return result

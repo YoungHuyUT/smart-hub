@@ -189,15 +189,7 @@ def prioritize_charging_requests(state, hub_id):
 
 
 def _hub_points(state, hub_id):
-    points = sorted(
-        (p for p in state["charging_points"] if p["hub_id"] == hub_id),
-        key=lambda point: point["charging_point_id"],
-    )
-    from modules.sensors.service import get_operational_charger_metrics
-    metric = get_operational_charger_metrics().get(hub_id, {})
-    if metric.get("source") == "Plug Charging":
-        return points[:int(metric["connector_total"])]
-    return points
+    return [p for p in state["charging_points"] if p["hub_id"] == hub_id]
 
 
 def _capacity(state, hub_id):
@@ -348,13 +340,8 @@ def get_reference_point_ids(state, hub_id, start, end):
         hub = _find(state["hubs"], "hub_id", hub_id)
         if hub_connection_validity(hub, _now()) != "VALID":
             return []
-        candidates = sorted(_hub_points(state, hub_id), key=lambda point: point["charging_point_id"])
-        from modules.sensors.service import get_operational_charger_metrics
-        metric = get_operational_charger_metrics().get(hub_id, {})
-        if metric.get("source") == "Plug Charging":
-            candidates = candidates[:int(metric["connector_total"])]
         points = []
-        for point in candidates:
+        for point in _hub_points(state, hub_id):
             try:
                 _check_point(state, {"hub_id": hub_id}, point, start, end)
             except ValueError:
@@ -604,18 +591,7 @@ def update_charging_progress(state, schedule_id, progress):
 @atomic(read_only=True)
 def get_charging_resources(state, hub_id):
     with _LOCK:
-        point_rows = _hub_points(state, hub_id)
-        scheduled_point_ids = {
-            schedule.get("charging_point_id") for schedule in state.get("charging_schedules", [])
-            if schedule.get("hub_id") == hub_id and schedule.get("status") in ACTIVE
-        }
-        point_rows.extend(
-            point for point in state["charging_points"]
-            if point.get("hub_id") == hub_id
-            and point.get("charging_point_id") in scheduled_point_ids
-            and point not in point_rows
-        )
-        points_by_id = {p["charging_point_id"]: p for p in point_rows}
+        points_by_id = {p["charging_point_id"]: p for p in _hub_points(state, hub_id)}
         reqs_by_id = {r["request_id"]: r for r in _requests(state)}
         schedules = []
         for s in state["charging_schedules"]:
@@ -746,7 +722,7 @@ def confirm_charging_plan(state, drafts, idempotency_key):
         raise ValueError("Chưa có phương án để xác nhận.")
     with _LOCK:
         comparison_fields = ("schedule_id", "request_id", "charging_point_id", "power_kw", "start_time", "end_time")
-        fingerprint = tuple(tuple(row[field] for field in comparison_fields) for row in drafts)
+        fingerprint = [[row[field] for field in comparison_fields] for row in drafts]
         confirmed_plans = state.get("charging_plan_confirmations", {})
         if idempotency_key in confirmed_plans:
             previous = confirmed_plans[idempotency_key]

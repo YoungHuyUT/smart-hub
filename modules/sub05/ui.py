@@ -697,60 +697,14 @@ def _bar(label: str, m: dict, near_text: str, stale: bool) -> str:
     )
 
 
-def _sensor_metric(free: int, total: int) -> dict:
-    pct = round(free / total * 100) if total else 0
-    return {
-        "free": free,
-        "total": total,
-        "pct": pct,
-        "near": total > 0 and free / total <= service.NEAR_CAPACITY_FREE_RATIO,
-    }
-
-
 # ---------------------------------------------------------------------------
 # Page: Tổng quan mạng lưới
 # ---------------------------------------------------------------------------
 
 def _page_overview(data: dict, user: str) -> None:
-    totals = data["totals"]
     sync = sensor_service.get_refresh_status()
-    sensor_summaries = sensor_service.get_hub_summaries()
-    vehicle_metrics = sensor_service.get_operational_vehicle_metrics()
-    charger_metrics = sensor_service.get_operational_charger_metrics()
-    api_vehicle_total = sum(
-        metric["vehicle_total"] for metric in vehicle_metrics.values() if metric["source"] == "GBFS"
-    )
-    api_vehicle_available = sum(
-        metric["available_vehicles"] for metric in vehicle_metrics.values() if metric["source"] == "GBFS"
-    )
-    api_vehicle_reserved = sum(
-        metric["reserved_vehicles"] for metric in vehicle_metrics.values() if metric["source"] == "GBFS"
-    )
-    api_connector_total = sum(
-        metric["connector_total"] for metric in charger_metrics.values()
-        if metric["source"] == "Plug Charging"
-    )
-    api_connector_available = sum(
-        metric["available_connectors"] for metric in charger_metrics.values()
-        if metric["source"] == "Plug Charging"
-    )
-    has_api_snapshot = bool(api_vehicle_total or api_connector_total)
-    if has_api_snapshot:
-        display_near_count = sum(
-            1 for hub in data["hubs"]
-            if (
-                hub["parking"]["near"]
-                or sensor_summaries.get(hub["hub_id"], {}).get("vehicles_near", False)
-                or sensor_summaries.get(hub["hub_id"], {}).get("connectors_near", False)
-            )
-        )
-        display_stale_count = sum(
-            not sensor_summaries.get(hub["hub_id"], {}).get("fresh", False)
-            for hub in data["hubs"]
-        )
-    else:
-        display_near_count = data["near_capacity_count"]
-        display_stale_count = data["stale_count"]
+    display_near_count = data["near_capacity_count"]
+    display_stale_count = data["stale_count"]
 
     title_col, right_col = _cols([4.6, 5.4], vertical_alignment="center")
     with title_col:
@@ -796,7 +750,7 @@ def _page_overview(data: dict, user: str) -> None:
                         **_FULL,
                     )
 
-    _render_live_operator_inventory(user)
+    _render_operator_inventory(data)
 
     with st.container(border=True, key="s5_panel_alerts"):
         st.markdown('<div class="s5-h">Cảnh báo &amp; theo dõi</div>', unsafe_allow_html=True)
@@ -830,8 +784,11 @@ def _page_overview(data: dict, user: str) -> None:
                 )
 
     with st.expander("Dữ liệu sensor · luồng thu thập", expanded=False):
+        st.caption("GBFS và Plug Charging cung cấp số liệu tham khảo. Xe, ô và trụ dùng để giao dịch lấy từ kho vận hành.")
+        if st.button("Ghi snapshot cảm biến mô phỏng", key="s5_capture_demo_sensor"):
+            result = sensor_service.collect()
+            st.toast(f"Đã ghi {result['accepted']} bản tin mô phỏng.")
         feed = sensor_service.get_feed()
-        st.caption("GBFS + Plug Charging → mẫu ngẫu nhiên 5% gán vào Hub Việt Nam → Telemetry → CSV · tự làm mới mỗi 3 phút, giãn nhịp khi API lỗi")
         sync = sensor_service.get_refresh_status()
         if sync.get("last_result") == "failure":
             st.warning(
@@ -858,7 +815,7 @@ def _page_overview(data: dict, user: str) -> None:
                 st.info("Đang lấy dữ liệu API ở nền; giao diện sẽ tiếp tục hiển thị snapshot gần nhất.")
             else:
                 st.info("Một lượt làm mới khác đang chạy; sẽ dùng chung kết quả khi hoàn tất.")
-        st.caption(f"Hub nội bộ giữ nguyên: {feed['hubs']} · bản tin đã ánh xạ: {feed['mapped_events']} · nhận gần nhất: {feed['latest_at'] or 'chưa thu thập'} · CSV: data/sensor_telemetry_log.csv")
+        st.caption(f"Hub nội bộ giữ nguyên: {feed['hubs']} · bản tin đã ánh xạ: {feed['mapped_events']} · nhận gần nhất: {feed['latest_at'] or 'chưa thu thập'}")
         st.download_button(
             "Tải CSV telemetry",
             data=sensor_service.get_csv_content(),
@@ -887,50 +844,16 @@ def _page_overview(data: dict, user: str) -> None:
             st.info("Chưa có bản tin. Cấu hình nguồn API trong .streamlit/secrets.toml rồi bấm Làm mới dữ liệu API.")
 
 # ---------------------------------------------------------------------------
-@st.fragment(run_every=2.0)
-def _render_live_operator_inventory(user: str) -> None:
-    """Refresh only live fleet and charger counts, leaving the Operator page shell stable."""
-    data = service.get_network_dashboard()
+def _render_operator_inventory(data: dict) -> None:
     totals = data["totals"]
     sensor_summaries = sensor_service.get_hub_summaries()
-    vehicle_metrics = sensor_service.get_operational_vehicle_metrics()
-    charger_metrics = sensor_service.get_operational_charger_metrics()
-    api_vehicle_total = sum(
-        item["vehicle_total"] for item in vehicle_metrics.values() if item["source"] == "GBFS"
-    )
-    api_vehicle_available = sum(
-        item["available_vehicles"] for item in vehicle_metrics.values() if item["source"] == "GBFS"
-    )
-    api_vehicle_reserved = sum(
-        item["reserved_vehicles"] for item in vehicle_metrics.values() if item["source"] == "GBFS"
-    )
-    api_connector_total = sum(
-        item["connector_total"] for item in charger_metrics.values() if item["source"] == "Plug Charging"
-    )
-    api_connector_available = sum(
-        item["available_connectors"] for item in charger_metrics.values()
-        if item["source"] == "Plug Charging"
-    )
-
-    if api_vehicle_total or api_connector_total:
-        cards = [
-            ("Xe API khả dụng", api_vehicle_available, f"GBFS · tổng {api_vehicle_total} xe", "lime"),
-            ("Xe API đặt trước", api_vehicle_reserved, "GBFS + lượt đặt trong hệ thống", "blue"),
-            ("Trụ sạc rảnh", api_connector_available, f"Plug Charging · tổng {api_connector_total} trụ", "green"),
-            ("Trụ sạc bận / lỗi", api_connector_total - api_connector_available, "Plug Charging · trạng thái khác rảnh", "red"),
-            ("Điều chuyển", totals["transiting"], "TRANSITING · vận hành nội bộ", "plain"),
-        ]
-    else:
-        local_total = sum(item["vehicle_total"] for item in vehicle_metrics.values())
-        local_available = sum(item["available_vehicles"] for item in vehicle_metrics.values())
-        local_reserved = sum(item["reserved_vehicles"] for item in vehicle_metrics.values())
-        cards = [
-            ("Khả dụng", local_available, f"AVAILABLE · trên tổng {local_total} xe", "lime"),
-            ("Đang dùng", totals["in_use"], "IN_USE", "plain"),
-            ("Đã đặt", local_reserved, "Trong số xe khả dụng", "blue"),
-            ("Sự cố", totals["unavailable"], "UNAVAILABLE", "red"),
-            ("Điều chuyển", totals["transiting"], "TRANSITING", "green"),
-        ]
+    cards = [
+        ("Khả dụng", totals["free"], f"AVAILABLE · trên tổng {totals['total']} xe", "lime"),
+        ("Đang dùng", totals["in_use"], "IN_USE", "plain"),
+        ("Đã đặt", totals["held"], "Trong số xe khả dụng", "blue"),
+        ("Sự cố", totals["unavailable"], "UNAVAILABLE", "red"),
+        ("Điều chuyển", totals["transiting"], "TRANSITING", "green"),
+    ]
     columns = st.columns(5)
     for column, (label, value, foot, tone) in zip(columns, cards):
         column.markdown(_metric_card(label, value, foot, tone), unsafe_allow_html=True)
@@ -945,20 +868,8 @@ def _render_live_operator_inventory(user: str) -> None:
         )
         for index, hub in enumerate(data["hubs"], start=1):
             sample = sensor_summaries.get(hub["hub_id"])
-            vehicle = vehicle_metrics[hub["hub_id"]]
-            charger = charger_metrics[hub["hub_id"]]
-            vehicle_metric = _sensor_metric(vehicle["available_vehicles"], vehicle["vehicle_total"])
-            charger_metric = _sensor_metric(charger["available_connectors"], charger["connector_total"])
-            near = bool(hub["parking"]["near"] or vehicle_metric["near"] or charger_metric["near"])
-            vehicle_stale = (
-                not vehicle["fresh"] if vehicle["source"] == "GBFS" else hub["stale"]
-            )
-            charger_stale = (
-                not charger["fresh"]
-                if charger["source"] == "Plug Charging"
-                else not hub["charging"]["reliable"]
-            )
-            stale = bool(hub["stale"] or (sample and not sample["fresh"]))
+            near = bool(hub["near_flags"])
+            stale = hub["stale"]
             state_class = "stale" if stale else "near" if near else "normal"
             safe_id = "".join(ch if ch.isalnum() else "_" for ch in hub["hub_id"])
             with st.container(key=f"s5_hubcard_{state_class}_{safe_id}"):
@@ -968,9 +879,7 @@ def _render_live_operator_inventory(user: str) -> None:
                 if c_name.button(_hub_label(hub), key=f"sub05_open_{hub['hub_id']}", **_FULL):
                     _go("hub", hub["hub_id"])
                     st.rerun()
-                if sample and not sample["fresh"]:
-                    badge = _pill("API snapshot cũ", "amber")
-                elif hub["stale"]:
+                if stale:
                     badge = (
                         _pill("Disconnected", "red")
                         if hub.get("data_validity") == "DISCONNECTED"
@@ -980,25 +889,23 @@ def _render_live_operator_inventory(user: str) -> None:
                     badge = _pill("Near Capacity", "red") if near else ""
                 right_col.markdown(
                     '<div class="s5-bars-grid">'
-                    + _bar("Xe GBFS khả dụng" if vehicle["source"] == "GBFS" else "Xe khả dụng", vehicle_metric, "sắp hết xe", vehicle_stale)
+                    + _bar("Xe khả dụng", hub["vehicles"], "sắp hết xe", stale)
                     + _bar("Chỗ đỗ trống", hub["parking"], "sắp hết chỗ đỗ", hub["stale"])
-                    + _bar("Trụ sạc rảnh", charger_metric, "sắp hết trụ sạc", charger_stale)
+                    + _bar("Trụ sạc rảnh", hub["charging"], "sắp hết trụ sạc", not hub["charging"]["reliable"])
                     + f'<div class="s5-bars-badge">{badge}</div></div>',
                     unsafe_allow_html=True,
                 )
                 if sample:
                     details = []
                     if sample["vehicle_total"]:
-                        details.append(f"xe API {vehicle['available_vehicles']}/{vehicle['vehicle_total']} khả dụng")
-                        if vehicle["local_reserved_vehicles"]:
-                            details.append(f"{vehicle['local_reserved_vehicles']} lượt đặt đang giữ xe")
+                        details.append(f"xe {sample['available_vehicles']}/{sample['vehicle_total']} khả dụng")
                     if sample["battery_average"] is not None:
                         details.append(f"pin TB {sample['battery_average']}%")
-                    if charger["connector_total"]:
-                        details.append(f"trụ sạc {charger['available_connectors']}/{charger['connector_total']} rảnh")
+                    if sample["connector_total"]:
+                        details.append(f"trụ sạc {sample['available_connectors']}/{sample['connector_total']} rảnh")
                     if sample.get("latest_at"):
                         details.append(f"cập nhật {sample['latest_at']}")
-                    freshness_label = "API mới" if sample["fresh"] else "API mẫu đã cũ"
+                    freshness_label = "API mẫu · còn mới" if sample["fresh"] else "API mẫu đã cũ"
                     freshness_color = "#527A18" if sample["fresh"] else "#9A6700"
                     right_col.markdown(
                         '<div style="margin-top:8px;padding:6px 10px;border:1px solid #DDE9C5;'
@@ -1009,7 +916,6 @@ def _render_live_operator_inventory(user: str) -> None:
                     )
 
 
-@st.fragment(run_every=2.0)
 def _render_api_status_caption() -> None:
     sync = sensor_service.get_refresh_status()
     if sync.get("last_result") == "running":
@@ -1079,15 +985,10 @@ def _page_hub(hub_id: str) -> None:
     with left:
         with st.container(border=True, key="s5_panel_vehicles"):
             st.markdown('<div class="s5-h">Danh sách phương tiện tại Hub</div>', unsafe_allow_html=True)
-            if any(vehicle.get("sensor_sample") for vehicle in d["vehicles"]):
-                st.caption(
-                    f"{len(d['vehicles'])} xe được chọn ngẫu nhiên (xấp xỉ 5%) từ snapshot GBFS · "
-                    "số lượng sẽ đổi theo API · Hub Việt Nam được giữ nguyên."
-                )
             widths = [1.5, 1.9, 1.7, 1.3, 1.8, 1.7]
             with st.container(key="s5_veh_head"):
                 head = st.columns(widths)
-                for col, text in zip(head, ["MÃ XE", "LOẠI XE", "VỊ TRÍ ĐỖ", "PIN / TẦM HOẠT ĐỘNG", "TRẠNG THÁI", ""]):
+                for col, text in zip(head, ["MÃ XE", "LOẠI XE", "VỊ TRÍ ĐỖ", "PIN", "TRẠNG THÁI", ""]):
                     col.markdown(f'<div class="s5-thead">{text}</div>', unsafe_allow_html=True)
             st.markdown('<hr class="s5-thead-line">', unsafe_allow_html=True)
             if not d["vehicles"]:
@@ -1115,8 +1016,6 @@ def _page_hub(hub_id: str) -> None:
                         f"{veh['battery_level']}%"
                         if veh.get("battery_level") is not None else "—"
                     )
-                    if veh.get("sensor_range_meters") is not None:
-                        battery_display += f" · {veh['sensor_range_meters'] / 1000:.1f} km"
                     row[3].markdown(
                         f'<div class="s5-cell" style="font-weight:600">'
                         f'{battery_display}</div>',
@@ -1126,7 +1025,7 @@ def _page_hub(hub_id: str) -> None:
                         f'<div class="s5-cell">{_pill(veh["status"], STATUS_TONE.get(veh["status"], "gray"))}</div>',
                         unsafe_allow_html=True,
                     )
-                    if bad and not veh.get("sensor_sample"):
+                    if bad:
                         row[5].button(
                             "Xử lý sự cố",
                             key=f"sub05_fix_{veh['vehicle_id']}",
@@ -1142,11 +1041,6 @@ def _page_hub(hub_id: str) -> None:
     with right:
         with st.container(border=True, key="s5_panel_points"):
             st.markdown('<div class="s5-h">Trạng thái các cổng sạc</div>', unsafe_allow_html=True)
-            if any(point.get("sensor_sample") for point in d["charging_points"]):
-                st.caption(
-                    f"{len(d['charging_points'])} EVSE mẫu ngẫu nhiên từ Plug Charging · "
-                    "đã quy đổi theo cùng tỷ lệ với đội xe GBFS."
-                )
             if d["charging_points"]:
                 chips = '<div class="s5-chips">'
                 for pt in d["charging_points"]:

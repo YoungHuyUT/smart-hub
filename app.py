@@ -7,7 +7,7 @@ import inspect
 from urllib.parse import quote
 import streamlit as st
 
-from shared.auth import AUTH_USER_KEY, render_auth, sign_out
+from shared.auth import render_auth, sign_out
 from shared.enums import ROLE_OPERATOR
 from shared.state import ensure_demo_parking_capacity, get_state
 from modules.sub01.ui import render as render_sub01
@@ -638,15 +638,21 @@ html, body, .stApp,
 """
 
 
-def _render_live_operator_page(state, current_user, page):
+@st.fragment(run_every=2.0)
+def _render_live_operator_page(current_user, page):
+    state = get_state()
     expire_unused_parking_reservations(state)
     if page == "network":
         render_sub05(state, current_user, page="overview")
         same_page = "Tổng quan mạng lưới"
     else:
         expire_unused_schedules(state)
-        render_sub04(state, current_user, page="resources")
-        same_page = "Giám sát tài nguyên sạc"
+        render_sub04(state, current_user, page=page)
+        same_page = {
+            "resources": "Giám sát tài nguyên sạc",
+            "priority": "Ưu tiên yêu cầu sạc",
+            "schedule": "Lập lịch sạc",
+        }[page]
 
     destination = st.session_state.get("sub05_nav_request")
     if destination and destination != same_page:
@@ -671,19 +677,27 @@ def _render_live_student_page(current_user, page):
 # MAIN ENTRY ROUTER
 # ===========================================================================
 state = get_state()
-if state.get("_parking_capacity_migration") != 1:
+if state.get("_parking_capacity_migration") != 2:
     ensure_demo_parking_capacity()
     state = get_state()
 current_user = render_auth(state, render_sidebar=False)
 if current_user is None:
     st.stop()
 
-start_sensor_refresh_scheduler()
+if st.session_state.get("mobility_ui_owner") != current_user["user_id"]:
+    for key in list(st.session_state):
+        if key.startswith(("s1_", "s2_", "s3_", "s5_", "sub04_", "sub05_", "sub06_")) or key in (
+            "student_nav_tab", "preferred_vehicle_type", "operator_nav"
+        ):
+            del st.session_state[key]
+    st.session_state["mobility_ui_owner"] = current_user["user_id"]
+
 expire_unused_schedules(state)
 expire_unused_parking_reservations(state)
 role = current_user["role"]
 
 if role == ROLE_OPERATOR:
+    start_sensor_refresh_scheduler()
     requested_page = st.session_state.pop("sub05_nav_request", None)
     request_map = {
         "Tổng quan mạng lưới": "network",
@@ -778,14 +792,10 @@ if role == ROLE_OPERATOR:
                     sign_out()
                     st.rerun()
 
-    if selected_page in ("network", "resources"):
-        _render_live_operator_page(state, current_user, selected_page)
+    if selected_page in ("network", "resources", "priority", "schedule"):
+        _render_live_operator_page(current_user, selected_page)
     elif selected_page == "dispatch":
         render_sub05(state, current_user, page="dispatch")
-    elif selected_page == "priority":
-        render_sub04(state, current_user, page="priority")
-    elif selected_page == "schedule":
-        render_sub04(state, current_user, page="schedule")
     elif selected_page == "incidents":
         render_sub05(state, current_user, page="incidents")
     elif selected_page == "simulation":

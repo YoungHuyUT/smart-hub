@@ -1,5 +1,6 @@
 """Regression tests for the SUB-04 allocation rules and SUB-03 service contract."""
 import unittest
+from tests.sqlite_fixtures import SQLiteTestCase
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -10,8 +11,9 @@ from modules.sub04 import service as charging
 from shared.state import _seed_data
 
 
-class ChargingTests(unittest.TestCase):
+class ChargingTests(SQLiteTestCase):
     def setUp(self):
+        super().setUp()
         self.state = _seed_data()
         self.now = datetime(2026, 5, 1, 20, tzinfo=timezone.utc).astimezone()
         for module in (parking, charging):

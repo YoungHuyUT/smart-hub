@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from threading import Event
 import unittest
+from tests.sqlite_fixtures import SQLiteTestCase
 from unittest.mock import patch
 
 from modules.sub01 import service as discovery
@@ -20,9 +21,9 @@ from shared.state import get_sandbox_store, get_state, reset_state
 APP_PATH = str((Path(__file__).resolve().parents[1] / "app.py").resolve())
 
 
-class StreamlitUIEndToEndTests(unittest.TestCase):
+class StreamlitUIEndToEndTests(SQLiteTestCase):
     def setUp(self) -> None:
-        reset_state()
+        super().setUp()
 
     def _login(self, app, username: str, password: str = "123") -> None:
         if any(b.key == "welcome_goto_signin" for b in app.button):
@@ -31,6 +32,11 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         app.text_input(key="si_pass").set_value(password)
         app.button(key="si_submit_btn").click().run()
         self.assertFalse(app.exception, [str(e.value) for e in app.exception])
+
+    def _enter_pickup_code(self, app, reservation) -> None:
+        app.text_input(key=f"s2_pu_code_input_{reservation['reservation_id']}").set_value(
+            reservation["pickup_code"]
+        ).run()
 
     def test_student_mobile_tabs_and_operator_console_all_five_whatif_scenarios(self) -> None:
         from streamlit.testing.v1 import AppTest
@@ -60,7 +66,7 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
 
         app.button(key="s1_pill_park").click().run()
         hub_cards_park = [b.key.rsplit("_", 1)[-1] for b in app.button if (b.key or "").startswith("s1_hub_")]
-        self.assertEqual(hub_cards_park, ["HUB-04", "HUB-02", "HUB-01", "HUB-03"])
+        self.assertEqual(hub_cards_park, ["HUB-05", "HUB-02", "HUB-01", "HUB-03", "HUB-04"])
 
         app.button(key="s1_pill_chg").click().run()
         hub_cards_chg = [b.key.rsplit("_", 1)[-1] for b in app.button if (b.key or "").startswith("s1_hub_")]
@@ -148,7 +154,17 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         self.assertGreaterEqual(len(get_state()["incidents"]), 1)
         self.assertEqual(get_state()["reservations"][0]["status"], "PENDING")
 
-        # Confirm pickup on replacement vehicle
+        # Keep verification on the replacement vehicle as well.
+        reservation = get_state()["reservations"][0]
+        code_input = app.text_input(key=f"s2_pu_code_input_{reservation['reservation_id']}")
+        self.assertEqual(code_input.value, "")
+        wrong_code = "000000" if reservation["pickup_code"] != "000000" else "111111"
+        code_input.set_value(wrong_code).run()
+        app.button(key="s2_pu_confirm").click().run()
+        self.assertTrue(app.error)
+        self.assertEqual(get_state()["reservations"][0]["status"], "PENDING")
+        self.assertFalse(get_state()["trips"])
+        self._enter_pickup_code(app, reservation)
         app.button(key="s2_pu_confirm").click().run()
         self.assertFalse(app.exception)
         self.assertEqual(len(get_state()["trips"]), 1)
@@ -199,13 +215,15 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
             request, request_id="UNALLOCATED", departure_time=(now - timedelta(hours=1)).isoformat(),
             created_at=(now - timedelta(hours=2)).isoformat(),
         )
-        state["shared_charging_requests"].append(unallocated)
+        with self.edit_state():
+            state["shared_charging_requests"].append(unallocated)
         app.run()
         self.assertFalse(app.exception)
         self.assertTrue(any('class="s4-pill s4-red">Chưa phân bổ' in row.value for row in app.markdown))
         self.assertFalse(any(">Từ chối<" in row.value for row in app.markdown))
         self.assertEqual(unallocated["status"], "PENDING")
-        state["shared_charging_requests"].pop()
+        with self.edit_state():
+            state["shared_charging_requests"].pop()
         app.button(key="sub04_plan_queue").click().run()
         self.assertFalse(app.exception)
         app.button(key="sub04_confirm_plan").click().run()
@@ -231,9 +249,11 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         app.button(key="s3_svc_open_parking").click().run()
         self.assertFalse(app.exception)
         app.date_input(key="s3_pk_day").set_value(day).run()
-        charging_bay = next(button for button in app.button if (button.key or "").endswith("_PS-041"))
+        charging_bay = next(button for button in app.button if (button.key or "").endswith("_PS-201"))
         charging_bay.click().run()
-        app.button(key="s3_sh_off_2").click().run()
+        if any(button.key == "s3_sh_off_2" for button in app.button):
+            app.button(key="s3_sh_off_2").click().run()
+        app.text_input(key="s3_pk_plate_input").set_value("59A-12345").run()
         app.button(key="s3_pk_confirm").click().run()
         self.assertFalse(app.exception)
         self.assertEqual(len(get_state()["parking_reservations"]), 1)
@@ -250,6 +270,7 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertEqual(len(get_state()["charging_requests"]), 1)
         self.assertEqual(len(get_state()["parking_reservations"]), 1)
+        self.assertEqual(get_state()["charging_requests"][0]["license_plate"], "59A-12345")
         self.assertTrue(any("Trụ #09" in row.value for row in app.markdown))
         app.button(key="s3_cs_home").click().run()
         app.button(key="s3_svc_open_charging").click().run()
@@ -311,7 +332,7 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         app.button(key="operator_sign_out").click().run()
         self._login(app, "student")
         app.button(key="mob_nav_profile").click().run()
-        self.assertTrue(any("Trần Yến Linh" in row.value for row in app.markdown))
+        self.assertTrue(any("Hồ Nguyễn Thùy Dung" in row.value for row in app.markdown))
         app.button(key="mob_nav_parking").click().run()
         self.assertIn("Trụ đã phân bổ · Trụ #10", [row.value for row in app.caption])
 
@@ -333,7 +354,8 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         app = AppTest.from_file(APP_PATH, default_timeout=30).run()
         self._login(app, "operator")
         seed_point = next(p for p in state["charging_points"] if p["charging_point_id"] == "CP-003")
-        seed_point["data_validity"] = "DISCONNECTED"
+        with self.edit_state():
+            seed_point["data_validity"] = "DISCONNECTED"
         app.button(key="operator_nav_button_resources").click().run()
         self.assertFalse(app.exception)
         resource_text = [row.value for row in app.markdown]
@@ -353,17 +375,19 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         for index, (value, expected) in enumerate(battery_samples):
             with self.subTest(battery_case=index):
                 self.assertEqual(_format_battery(value), expected)
-            state["shared_charging_requests"].append(dict(
-                state["shared_charging_requests"][0],
-                request_id=f"BATTERY-{index}", vehicle_id=f"BATTERY-FIXTURE-{index}",
-                current_battery=value,
-            ))
+            with self.edit_state():
+                state["shared_charging_requests"].append(dict(
+                    state["shared_charging_requests"][0],
+                    request_id=f"BATTERY-{index}", vehicle_id=f"BATTERY-FIXTURE-{index}",
+                    current_battery=value,
+                ))
         app.button(key="operator_nav_button_priority").click().run()
         self.assertFalse(app.exception)
         self.assertTrue(any(">24.5%</div>" in row.value for row in app.markdown))
         for index in range(len(battery_samples)):
             self.assertIsNotNone(app.button(key=f"sub04_skip_BATTERY-{index}"))
-        del state["shared_charging_requests"][1:]
+        with self.edit_state():
+            del state["shared_charging_requests"][1:]
 
         app.button(key=f"sub04_skip_{request_id}").click().run()
         self.assertFalse(any(b.key == f"sub04_skip_{request_id}" for b in app.button))
@@ -387,7 +411,8 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         with patch.object(charging, "_now", return_value=session_start):
             charging.update_charging_progress(state, sid, 40)
             point = next(p for p in state["charging_points"] if p["charging_point_id"] == draft["charging_point_id"])
-            point["data_validity"] = "DISCONNECTED"
+            with self.edit_state():
+                point["data_validity"] = "DISCONNECTED"
             app.button(key="sub04_go_resources").click().run()
             self.assertEqual(app.session_state["operator_nav"], "resources")
             self.assertTrue(app.button(key="sub04_resource_update").disabled)
@@ -438,9 +463,10 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         from streamlit.testing.v1 import AppTest
 
         state = get_state()
-        for space in state["parking_spaces"]:
-            if space["hub_id"] == "HUB-01" and space["has_charger"]:
-                space["status"] = "RESERVED"
+        with self.edit_state():
+            for space in state["parking_spaces"]:
+                if space["hub_id"] == "HUB-01" and space["has_charger"]:
+                    space["status"] = "RESERVED"
 
         app = AppTest.from_file(APP_PATH, default_timeout=30).run()
         self._login(app, "student")
@@ -475,8 +501,11 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
 
         app = AppTest.from_file(APP_PATH, default_timeout=30).run()
         self._login(app, "student")
-        for key in ("s1_hub_ok_HUB-01", "s1_det_book_veh", "s1_succ_goto_pickup",
-                    "s2_pu_confirm", "s2_goto_return"):
+        for key in ("s1_hub_ok_HUB-01", "s1_det_book_veh", "s1_succ_goto_pickup"):
+            app.button(key=key).click().run()
+            self.assertFalse(app.exception)
+        self._enter_pickup_code(app, get_state()["reservations"][0])
+        for key in ("s2_pu_confirm", "s2_goto_return"):
             app.button(key=key).click().run()
             self.assertFalse(app.exception)
         app.slider(key="s2_ret_battery").set_value(12).run()
@@ -499,8 +528,11 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
 
         app = AppTest.from_file(APP_PATH, default_timeout=30).run()
         self._login(app, "student")
-        for key in ("s1_hub_ok_HUB-01", "s1_det_book_veh", "s1_succ_goto_pickup",
-                    "s2_pu_confirm", "s2_goto_mid_inc", "s2_mi_submit"):
+        for key in ("s1_hub_ok_HUB-01", "s1_det_book_veh", "s1_succ_goto_pickup"):
+            app.button(key=key).click().run()
+            self.assertFalse(app.exception, (key, [e.value for e in app.exception]))
+        self._enter_pickup_code(app, get_state()["reservations"][0])
+        for key in ("s2_pu_confirm", "s2_goto_mid_inc", "s2_mi_submit"):
             app.button(key=key).click().run()
             self.assertFalse(app.exception, (key, [e.value for e in app.exception]))
         state = get_state()
@@ -515,8 +547,9 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
 
         hub_id = "HUB-03"
         healthy = operations.get_transferable_vehicles(hub_id)["vehicles"]
-        for vehicle in healthy[3:]:
-            vehicle["status"] = "UNAVAILABLE"
+        with self.edit_state():
+            for vehicle in healthy[3:]:
+                vehicle["status"] = "UNAVAILABLE"
         incident = operations.create_or_update_incident(healthy[0]["vehicle_id"], "Xe phải bảo trì")["incident"]
 
         app = AppTest.from_file(APP_PATH, default_timeout=30).run()
@@ -539,13 +572,17 @@ class StreamlitUIEndToEndTests(unittest.TestCase):
         app.run()
         app.button(key=arrive_key).click().run()
         self.assertFalse(app.exception)
-        self.assertEqual(order["status"], "COMPLETED")
+        self.assertEqual(self.record("dispatch_orders", "order_id", order["order_id"])["status"], "COMPLETED")
         app.button(key="operator_nav_button_incidents").click().run()
         self.assertEqual(app.button(key=f"sub05_act_{incident['incident_id']}").label, "Xem trạm")
 
     def test_operator_cannot_confirm_dispatch_above_target_capacity(self):
         from streamlit.testing.v1 import AppTest
 
+        with self.edit_state() as state:
+            for space in state["parking_spaces"]:
+                if space["hub_id"] == "HUB-05" and space["status"] == "AVAILABLE":
+                    space["status"] = "IN_USE"
         app = AppTest.from_file(APP_PATH, default_timeout=30).run()
         self._login(app, "operator")
         app.button(key="operator_nav_button_dispatch").click().run()
