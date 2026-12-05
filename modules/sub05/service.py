@@ -17,6 +17,7 @@ from shared.state import (
     hub_connection_validity,
     hub_validity,
     incoming_spaces,
+    point_blocked,
     point_validity,
     record_audit_log,
 )
@@ -455,7 +456,7 @@ def get_hub_detail(hub_id: str) -> dict[str, Any] | None:
             "status": (
                 point_validity(c)
                 if point_validity(c) != "VALID"
-                else ("UNAVAILABLE" if c.get("incident_blocked") or c.get("allocation_blocked") else c["status"])
+                else ("UNAVAILABLE" if point_blocked(c) else c["status"])
             ),
         }
         for c in state["charging_points"]

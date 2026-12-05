@@ -21,7 +21,7 @@ from shared.enums import (
     PARKING_RESERVATION_EXPIRED,
     PARKING_UNAVAILABLE,
 )
-from shared.state import atomic, free_spaces, incoming_spaces, point_validity
+from shared.state import atomic, free_spaces, incoming_spaces, point_blocked, point_validity
 
 TEMPORARY_HOLD_TTL_MINUTES = 5
 
@@ -309,16 +309,14 @@ def get_reference_charging_availability(state: dict[str, Any], hub_id: str) -> d
         p
         for p in points
         if p.get("status") in ("AVAILABLE", "RESERVED")
-        and not p.get("incident_blocked")
-        and not p.get("allocation_blocked")
+        and not point_blocked(p)
         and point_validity(p) == "VALID"
     ]
     available_now = [
         p
         for p in points
         if p.get("status") == "AVAILABLE"
-        and not p.get("incident_blocked")
-        and not p.get("allocation_blocked")
+        and not point_blocked(p)
         and point_validity(p) == "VALID"
     ]
     active_schedules = [

@@ -635,6 +635,10 @@ def render(state: dict, current_user: dict) -> None:
             st.session_state["s1_view"] = "home"
             st.rerun()
 
+        if rsv["status"] != "PENDING":
+            st.warning(rsv.get("cancellation_reason") or "Phiếu giữ xe đã hết hiệu lực.")
+            return
+
         hub_name = hub_by_id.get(rsv["hub_id"], {}).get("name", rsv["hub_id"])
         spaced_code = " ".join(list(str(rsv["pickup_code"])))
 

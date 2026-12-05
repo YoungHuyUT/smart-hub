@@ -14,7 +14,7 @@ from datetime import datetime
 from math import ceil, isfinite
 from typing import Any
 
-from shared.state import atomic, sandbox_atomic, get_sandbox_store, hub_connection_validity, incoming_spaces, point_validity
+from shared.state import atomic, sandbox_atomic, get_sandbox_store, hub_connection_validity, incoming_spaces, point_blocked, point_validity
 
 _SNAPSHOT_TABLES = (
     "hubs", "vehicles", "reservations", "trips", "parking_spaces", "parking_reservations",
@@ -138,7 +138,7 @@ def get_network_snapshot(
         val = point_validity(point, captured)
         if val != "VALID":
             point["data_validity"] = val
-        elif point.get("incident_blocked"):
+        elif point_blocked(point):
             point["status"] = "UNAVAILABLE"
 
     hubs_by_id = {

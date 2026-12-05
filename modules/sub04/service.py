@@ -21,7 +21,7 @@ from shared.enums import (
     CHARGING_REQUEST_CONFIRMED,
     CHARGING_REQUEST_PENDING,
 )
-from shared.state import STATE_LOCK as _LOCK, atomic, hub_connection_validity, hub_validity, point_validity
+from shared.state import STATE_LOCK as _LOCK, atomic, hub_connection_validity, hub_validity, point_blocked, point_validity
 
 ACTIVE = ("CONFIRMED", "IN_USE")
 PRIORITY_BATTERY_THRESHOLD = 30
@@ -284,7 +284,7 @@ def _window(state, req, start, end, allow_current_minute=False):
 def _point_unusable(point):
     return (
         not point or point["status"] == CHARGING_POINT_UNAVAILABLE
-        or point.get("incident_blocked") or point.get("allocation_blocked")
+        or point_blocked(point)
         or point_validity(point, _now()) != "VALID"
     )
 

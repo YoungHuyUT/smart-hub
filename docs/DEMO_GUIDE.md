@@ -25,6 +25,7 @@ flowchart LR
     H[GBFS / Plug Charging hoặc cảm biến mô phỏng] --> I[Adapter telemetry]
     I --> J[Kho bản tin quan sát và CSV]
     J -->|Vùng Dữ liệu sensor| B
+    I -->|Khi bật API, đồng bộ mẫu hợp lệ| E
 ```
 
 - **Frontend (FE)** là màn Streamlit trên trình duyệt. Phiên của mỗi tab nhớ tài khoản, màn đang mở và giá trị đang nhập. Trình duyệt gửi sự kiện nút bấm qua kết nối của Streamlit.
@@ -71,7 +72,7 @@ Ví dụ bấm **Xác nhận trả xe** ở Student. SUB-02 kiểm tra chuyến 
 | SSE, WSS | SSE gửi sự kiện một chiều từ server đến Operator. WSS là WebSocket có TLS và hữu ích nếu cần kênh hai chiều riêng cho chuyến. Bản hiện tại cập nhật màn bằng cơ chế của Streamlit và đọc lại dữ liệu định kỳ. |
 | MQTT, broker | Hướng phát triển kênh bản tin cho thiết bị. Backend gửi lệnh khóa, thiết bị gửi phản hồi qua broker. Trong bản hiện tại, xác nhận khóa và mức pin trả xe được giả lập để kiểm tra quy trình. |
 
-**Ví dụ nên dùng khi giải thích.** Một trụ nước ngoài báo rảnh thì thẻ **Dữ liệu sensor** có thể hiện rảnh ở phần mẫu. Service cấp lịch vẫn kiểm tra trụ nội bộ, ô đỗ, khung giờ và công suất. Hai dữ liệu cùng xuất hiện ở Operator để minh họa hai mục đích. [GBFS](https://gbfs.org/documentation/reference/) · [PLUG Charging Open Data](https://plugcharging.co.uk/open-data)
+Khi bật API, mẫu có pin và công suất hợp lệ được đưa vào kho demo. Bản tin thiếu phép đo vẫn hiển thị ở khu vực sensor. Nếu nguồn mất xe, hệ thống giữ phiếu cũ nhất trong số lượng có thể đáp ứng và thông báo hủy các phiếu còn lại cho Student. Trụ đã có lịch và báo không khả dụng sẽ hiện cảnh báo để Operator đổi trụ hoặc ngắt phiên an toàn. [GBFS](https://gbfs.org/documentation/reference/) · [PLUG Charging Open Data](https://plugcharging.co.uk/open-data)
 
 Khi mở rộng, REST tiếp nhận thao tác như đặt và trả xe rồi gọi các service hiện có. SSE có thể thông báo cho Operator sau khi giao dịch đã ghi thành công. WSS có thể truyền cập nhật hai chiều của chuyến khi cần kênh riêng. Với MQTT, thiết bị thật cần có định danh khớp tài nguyên nội bộ. Backend đối chiếu loại, thời điểm và nguồn bản tin trước khi dùng làm căn cứ thay đổi trạng thái.
 
@@ -81,13 +82,14 @@ Mở PowerShell và chạy một lần:
 
 ```powershell
 Set-Location 'C:\BachKhoa\Study\CNPM\smart-hub'
-$env:EMOBILITY_DATA_DIR = Join-Path (Get-Location).Path 'data\demo-mvp'
+$env:EMOBILITY_DATA_DIR = Join-Path (Get-Location).Path 'data\demo-mvp-final'
+$env:EMOBILITY_SENSOR_OFFLINE = '1'
 & '..\smart-e-mobility-hub-git\.venv\Scripts\python.exe' -m streamlit run app.py --server.address 127.0.0.1 --server.port 8505
 ```
 
 Nếu chưa có môi trường Python ở đường dẫn đó, xem [README](../README.md) để cài trong repo. Mở [cổng 8505](http://127.0.0.1:8505) trên **hai tab**. Đăng nhập `student` ở một tab và `operator` ở tab còn lại, mật khẩu `123`. Dùng cùng địa chỉ để cả hai thấy chung dữ liệu.
 
-Thư mục `data\demo-mvp` cho phép tập riêng với dữ liệu mới. Muốn giữ lượt tập thì dùng lại thư mục đó. Muốn bắt đầu lượt sạch thì dùng một tên thư mục dữ liệu mới. Cách này giữ lại dữ liệu của các lượt trước. Sau khi đổi thư mục, cần khởi động lại tiến trình. Dừng app bằng **Ctrl+C** ở PowerShell đang chạy.
+Thư mục `data\demo-mvp-final` cho phép tập riêng với dữ liệu mới. Biến ngoại tuyến vô hiệu hóa nguồn API của tiến trình, kể cả khi máy có cấu hình từ lượt trước. Muốn giữ lượt tập thì dùng lại thư mục đó. Muốn bắt đầu lượt sạch thì đổi tên thư mục và khởi động lại tiến trình. Dừng app bằng **Ctrl+C** ở PowerShell đang chạy.
 
 ## Tập lượt xe của Hub
 
