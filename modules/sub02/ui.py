@@ -281,6 +281,8 @@ def render(state: dict, current_user: dict) -> None:
     active_trip = get_active_trip(state, student_id)
     reservations = get_student_reservations(state, student_id)
     pending_rsvs = [r for r in reservations if r["status"] == RESERVATION_PENDING]
+    if view in ("main", "pickup") and reservations and (reason := reservations[0].get("cancellation_reason")):
+        st.warning(f"Phiếu {reservations[0]['reservation_id']} đã được hủy. {reason}")
 
     # =========================================================================
     # MÀN HÌNH: NHẬN XE

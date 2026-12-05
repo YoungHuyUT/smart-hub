@@ -138,6 +138,10 @@ def point_validity(point: dict[str, Any], now: datetime | None = None) -> str:
     return "DISCONNECTED" if (now_ts - last_ts) > 1800 else "VALID"
 
 
+def point_blocked(point: dict[str, Any]) -> bool:
+    return any(point.get(flag) for flag in ("incident_blocked", "allocation_blocked", "source_allocation_blocked"))
+
+
 def hub_connection_validity(hub: dict[str, Any], now: datetime | None = None) -> str:
     """Evaluate the Hub connection separately from device telemetry."""
     quality = hub.get("data_validity", "VALID")

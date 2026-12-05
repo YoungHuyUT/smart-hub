@@ -75,9 +75,13 @@ Chạy riêng các ca nghiệp vụ với `python -m unittest discover -s tests 
 | SUB-05 · UC-14 | Nâng hồ sơ sự cố Hub từ trung bình lên nghiêm trọng. | Giữ mã sự cố và cập nhật Hub mất kết nối. Đặt xe và điều chuyển liên quan bị chặn đến khi giải quyết. |
 | SUB-06 · UC-16 | Chụp snapshot khi có lệnh `PREPARING`. Thử đưa một bản ghi xe sai cấu trúc vào dữ liệu mẫu. | Snapshot đã loại xe và ô đỗ đang giữ khỏi tài nguyên khả dụng. Dữ liệu sai bị từ chối trước khi tạo phiên. |
 
+## Kiểm thử các lần đồng bộ API
+
+Bộ `tests.test_sensor_sync_regressions` dùng feed kiểm soát và hai SQLite tạm. Kiểm tra trả xe sang Hub khác, giảm hoặc hết xe sau khi giữ phiếu, nguồn bị lỗi, thiếu pin hoặc công suất, trụ mất khả dụng trước và trong phiên sạc, và gợi ý What-if khi đổi Hub. Thao tác What-if chỉ ghi đề xuất khi Operator bấm **Lập tất cả đề xuất**.
+
 ## Gửi nhánh cho nhóm bằng Git
 
-Tại repo tích hợp, xác nhận đang ở `fix/mvp-demo-backend`. Sau đó kiểm tra các file đã stage rồi mới commit và push.
+Tại repo tích hợp, xác nhận đang ở `fix/main-demo-stability`. Sau đó kiểm tra các file đã stage rồi mới commit và push.
 
 ```powershell
 git branch --show-current
@@ -85,10 +89,10 @@ git status --short
 git add -- .gitignore app.py README.md TEST_PLAN.md docs/DEMO_GUIDE.md modules shared tests
 git diff --cached --check
 git diff --cached --stat
-git commit -m "Stabilize integrated mobility MVP workflows"
-git push -u origin fix/mvp-demo-backend
+git commit -m "Protect demo transactions during live sensor sync"
+git push -u origin fix/main-demo-stability
 ```
 
 Nếu GitHub yêu cầu xác thực lại, dùng `git credential-manager github login --browser --force`, hoàn tất trên trình duyệt rồi chạy lại lệnh push. Sau khi push lên repo đã cấp quyền, mở Pull Request vào nhánh của nhóm. Ghi các ca đã chạy và đính kèm ảnh những màn Operator đã kiểm tra.
 
-Thành viên đã clone cùng repo có thể lấy nhánh bằng `git fetch origin` rồi chạy `git switch --track origin/fix/mvp-demo-backend` ở lần đầu. Nếu máy đã có nhánh theo dõi, dùng `git switch fix/mvp-demo-backend` và `git pull --ff-only`.
+Thành viên đã clone cùng repo có thể lấy nhánh bằng `git fetch origin` rồi chạy `git switch --track origin/fix/main-demo-stability` ở lần đầu. Nếu máy đã có nhánh theo dõi, dùng `git switch fix/main-demo-stability` và `git pull --ff-only`.

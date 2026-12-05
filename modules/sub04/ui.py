@@ -1020,19 +1020,12 @@ def render(state, current_user, page="resources"):
             st.success(notice)
         rec = st.session_state.get("sub04_whatif_recommendation")
         expected_rec_page = "charging" if page == "schedule" else page
-        if rec and rec.get("page") == expected_rec_page:
+        if rec and rec.get("page") == expected_rec_page and rec.get("hub_id") == hub_id:
             r_col, c_col = _cols([5.2, 1.0], vertical_alignment="center")
             r_col.info(f"Đề xuất từ What-if: {rec.get('action', '')}" + (f" ({rec['reason']})" if rec.get("reason") else ""))
             if c_col.button("Đóng gợi ý", key="sub04_close_rec", **_FULL):
                 st.session_state.pop("sub04_whatif_recommendation", None)
                 st.rerun()
-            if page == "schedule" and not st.session_state.get("sub04_queue_plan"):
-                ranked, _ = service.prioritize_charging_requests(state, hub_id)
-                if ranked:
-                    drafts, waiting = service.propose_queue(state, hub_id)
-                    st.session_state["sub04_queue_plan"] = {
-                        "id": uuid4().hex, "hub_id": hub_id, "waiting": waiting, "drafts": drafts,
-                    }
         if page == "resources":
             _resources(state, hub_id)
         elif page == "priority":

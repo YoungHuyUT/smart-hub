@@ -159,7 +159,8 @@ def pickup_vehicle(
         return {
             "ok": False,
             "status": "RESERVATION_NOT_PENDING",
-            "message": f"Đơn đặt chỗ không ở trạng thái PENDING (hiện tại: {reservation['status']}).",
+            "message": reservation.get("cancellation_reason")
+            or f"Đơn đặt chỗ không ở trạng thái PENDING (hiện tại: {reservation['status']}).",
         }
     if not pickup_code or str(pickup_code).strip() != reservation["pickup_code"]:
         return {"ok": False, "status": "INVALID_PICKUP_CODE", "message": "Mã pickup code không khớp."}

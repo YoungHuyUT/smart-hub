@@ -11,6 +11,7 @@ from modules.sub02 import service as trips
 from modules.sub03 import service as parking
 from modules.sub04 import service as charging
 from modules.sub05 import service as operations
+from modules.sub05.ui import _sensor_settings
 from shared import state as storage
 from tests.sqlite_fixtures import SQLiteTestCase
 
@@ -226,5 +227,11 @@ class SensorLiveSyncTests(SQLiteTestCase):
                 plug_api_key="plg_test_key",
             )
             self.assertTrue(started)
-            sync_mock.assert_called_once()
+            sync_mock.assert_not_called()
             self.assertEqual(thread_cls.call_count, 2)
+
+    def test_offline_demo_ignores_configured_providers(self):
+        with patch.dict("os.environ", {
+            "EMOBILITY_SENSOR_OFFLINE": "1", "GBFS_FEED_URL": "https://feeds.example.invalid/gbfs.json",
+        }):
+            self.assertEqual(_sensor_settings(), {})

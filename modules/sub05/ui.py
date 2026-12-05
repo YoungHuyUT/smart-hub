@@ -37,6 +37,8 @@ PAGES = {
 
 def _sensor_settings() -> dict:
     """Read provider settings without displaying or logging credentials."""
+    if os.getenv("EMOBILITY_SENSOR_OFFLINE") == "1":
+        return {}
     try:
         settings = st.secrets.get("sensors", {})
     except Exception:
@@ -703,6 +705,8 @@ def _bar(label: str, m: dict, near_text: str, stale: bool) -> str:
 
 def _page_overview(data: dict, user: str) -> None:
     sync = sensor_service.get_refresh_status()
+    settings = _sensor_settings()
+    api_enabled = bool(settings.get("gbfs_feed_url") or settings.get("plug_api_key"))
     display_near_count = data["near_capacity_count"]
     display_stale_count = data["stale_count"]
 
@@ -734,7 +738,7 @@ def _page_overview(data: dict, user: str) -> None:
                     if st.button(
                         "↻ Cập nhật API",
                         key="s5_refresh_api_header",
-                        disabled=sync.get("last_result") == "running",
+                        disabled=not api_enabled or sync.get("last_result") == "running",
                         help="Lấy ngay snapshot GBFS và Plug Charging",
                         **_FULL,
                     ):
@@ -785,7 +789,9 @@ def _page_overview(data: dict, user: str) -> None:
                 )
 
     with st.expander("Dữ liệu sensor · luồng thu thập", expanded=False):
-        st.caption("GBFS (Dott Dubai) và Plug Charging (OCPI 2.2.1) được đồng bộ vào nguồn xe & trụ sạc dùng chung cho cả Student và Operator.")
+        st.caption("GBFS và Plug Charging bổ sung xe và trụ có dữ liệu đủ điều kiện vào kho dùng chung của Student và Operator.")
+        if not api_enabled:
+            st.caption("Demo ngoại tuyến đang dùng dữ liệu nội bộ. Có thể ghi bản tin với nút mô phỏng.")
         if st.button("Ghi snapshot cảm biến mô phỏng", key="s5_capture_demo_sensor"):
             result = sensor_service.collect()
             st.toast(f"Đã ghi {result['accepted']} bản tin mô phỏng.")
@@ -809,7 +815,7 @@ def _page_overview(data: dict, user: str) -> None:
             )
         left, _ = st.columns([2, 5], vertical_alignment="center")
         left.metric("Bản tin đã nhận", feed["total"])
-        st.caption("Snapshot API được ghi và đồng bộ tự động vào kho xe/trụ sạc (giữ nguyên các chuyến đi, đặt lịch và sự cố đang mở).")
+        st.caption("Xe đã qua chuyến đi hoặc đã điều chuyển giữ trạng thái vận hành. Trụ đang có lịch được kiểm tra lại khả dụng từ nguồn.")
         api_result = st.session_state.pop("s5_sensor_api_flash", None)
         if api_result:
             if api_result["started"]:
@@ -842,7 +848,7 @@ def _page_overview(data: dict, user: str) -> None:
             } for event in feed["events"]]
             st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
         else:
-            st.info("Chưa có bản tin. Cấu hình nguồn API trong .streamlit/secrets.toml rồi bấm Làm mới dữ liệu API.")
+            st.info("Chưa có bản tin. Bấm Ghi snapshot cảm biến mô phỏng hoặc bật nguồn API đã cấu hình.")
 
 # ---------------------------------------------------------------------------
 def _render_operator_inventory(data: dict) -> None:
@@ -866,7 +872,7 @@ def _render_operator_inventory(data: dict) -> None:
 
     infra_cards = [
         ("Chỗ đỗ trống", f"{parking_free}/{parking_total}", "AVAILABLE · Bãi đỗ toàn mạng", "plain"),
-        ("Trụ sạc rảnh", f"{charging_free}/{charging_total}", "AVAILABLE · Plug Charging OCPI", "blue"),
+        ("Trụ sạc rảnh", f"{charging_free}/{charging_total}", "AVAILABLE · Kho vận hành", "blue"),
         ("Sự cố đang mở", data["open_incidents"], "OPEN · Cần xử lý", "red" if data["open_incidents"] else "plain"),
     ]
     infra_cols = st.columns(3)

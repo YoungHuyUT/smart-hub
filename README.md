@@ -15,7 +15,7 @@ Hệ thống điều phối phương tiện điện cho Khu đô thị ĐHQG-HCM
   - Giữ nguyên giao diện dictionary của các SUB; lớp tương thích SQLite lưu từng nhóm state thành payload JSON riêng trong `data/operational_emobility.sqlite` và phiên/kết quả What-if trong `data/simulation_sandbox.sqlite`. Đây là bước chuyển đổi ít xâm lấn; chưa phải schema quan hệ chuẩn hóa từng entity.
   - Lệnh nghiệp vụ chạy trong transaction SQLite; WAL, `busy_timeout` và khóa theo tiến trình giúp các phiên/tiến trình trên cùng máy đọc trạng thái mới nhất và tránh ghi đè đồng thời.
   - Hai file database được tạo tự động khi chạy app lần đầu và đã được gitignore.
-- **Luồng telemetry sensor (`modules/sensors/`):** GBFS và OCPI cung cấp dữ liệu mẫu để quan sát. Adapter giữ ID nguồn và thời điểm đo, ghi bảng tin trong kho vận hành và xuất `sensor_telemetry_runtime.csv` bên cạnh hai database. Operator xem mẫu trên Dashboard. Các quyết định đặt xe, giữ ô, cấp trụ, điều chuyển và chụp What-if dùng trạng thái nghiệp vụ trong SQLite.
+- **Luồng telemetry sensor (`modules/sensors/`):** Adapter giữ ID nguồn và thời điểm đo, ghi bản tin và xuất `sensor_telemetry_runtime.csv`. Khi bật API, GBFS và OCPI bổ sung dữ liệu đủ điều kiện vào kho demo. SQLite giữ kết quả trả xe và điều chuyển, xét lại các phiếu khi nguồn xe giảm, và chặn cập nhật sạc khi trụ đã hẹn báo sự cố.
 
 ## 2. Hướng dẫn chạy ứng dụng (Windows PowerShell)
 
@@ -23,7 +23,8 @@ Hệ thống điều phối phương tiện điện cho Khu đô thị ĐHQG-HCM
 Set-Location 'C:\BachKhoa\Study\CNPM\smart-hub'
 py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-$env:EMOBILITY_DATA_DIR = Join-Path (Get-Location).Path 'data\demo-mvp'
+$env:EMOBILITY_DATA_DIR = Join-Path (Get-Location).Path 'data\demo-mvp-final'
+$env:EMOBILITY_SENSOR_OFFLINE = '1'
 .\.venv\Scripts\python.exe -m streamlit run app.py --server.address 127.0.0.1 --server.port 8505
 ```
 
@@ -35,7 +36,7 @@ $env:EMOBILITY_DATA_DIR = Join-Path (Get-Location).Path 'data\demo-mvp'
 
 `secrets.toml` cục bộ chứa URL GBFS mẫu và Plug Charging key; file này đã được gitignore. Có thể thay URL GBFS hoặc khai báo crosswalk ID nếu tìm được nguồn khớp thật. Nguồn GBFS/Plug Charging ở nước ngoài được dùng làm dữ liệu mẫu cho Hub Việt Nam, không đại diện cảm biến tại các địa điểm đó. GBFS chỉ có pin khi feed công bố `current_fuel_percent`.
 
-Khi Operator đăng nhập và đã cấu hình nguồn, dữ liệu API tự làm mới nền mỗi 3 phút. Khi nguồn lỗi liên tiếp, hệ thống giãn nhịp thử lại. Nút **Cập nhật API** cho phép lấy snapshot theo yêu cầu. Dùng **Ghi snapshot cảm biến mô phỏng** trong khu vực Dữ liệu sensor để thực hiện demo ngoại tuyến.
+Khi một người dùng đăng nhập và đã cấu hình nguồn, dữ liệu API tự làm mới nền mỗi 3 phút. Khi nguồn lỗi liên tiếp, hệ thống giãn nhịp thử lại. Nút **Cập nhật API** cho phép lấy snapshot theo yêu cầu. Để dùng API, chạy `Remove-Item Env:EMOBILITY_SENSOR_OFFLINE -ErrorAction SilentlyContinue` trước khi khởi động app. Để demo ngoại tuyến, đặt biến trên bằng `1` và dùng **Ghi snapshot cảm biến mô phỏng**.
 
 ## 3. Thứ tự demo 6 phân hệ
 

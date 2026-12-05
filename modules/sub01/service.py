@@ -17,7 +17,7 @@ from shared.enums import (
     RESERVATION_PENDING,
 )
 from shared.state import (
-    atomic, available_vehicle, free_spaces, hub_connection_validity, point_validity,
+    atomic, available_vehicle, free_spaces, hub_connection_validity, point_blocked, point_validity, record_audit_log,
 )
 
 DEMO_RESERVATION_TTL_MINUTES = 30
@@ -85,8 +85,7 @@ def get_hub_list(state: dict[str, Any]) -> list[dict[str, Any]]:
         available_points = sum(
             1
             for cp in hub_points
-            if cp["status"] == "AVAILABLE" and not cp.get("incident_blocked")
-            and not cp.get("allocation_blocked") and point_validity(cp) == "VALID"
+            if cp["status"] == "AVAILABLE" and not point_blocked(cp) and point_validity(cp) == "VALID"
         )
         active_res = len(_active_reservations(state, hub_id))
         uncommitted_vehicles = max(0, available_vehicles - active_res)
@@ -244,6 +243,30 @@ def get_student_reservations(
     expire_pending_reservations(state)
     records = [r for r in state["reservations"] if r["student_id"] == student_id]
     return sorted(records, key=lambda item: item["created_at"], reverse=True)
+
+
+@atomic
+def reconcile_reservations_after_fleet_sync(state: dict[str, Any]) -> None:
+    """Keep the oldest holds when verified fleet capacity can no longer cover all of them."""
+    now = _now()
+    expire_pending_reservations(state, now)
+    capacity: dict[str, int] = {}
+    for vehicle in state["vehicles"]:
+        if available_vehicle(state, vehicle):
+            hub_id = vehicle["hub_id"]
+            capacity[hub_id] = capacity.get(hub_id, 0) + 1
+
+    for reservation in sorted(_active_reservations(state), key=lambda row: row["created_at"]):
+        hub_id = reservation["hub_id"]
+        if capacity.get(hub_id, 0):
+            capacity[hub_id] -= 1
+            continue
+        ok, _ = cancel_reservation(state, reservation["reservation_id"], reservation["student_id"], now)
+        if ok:
+            reason = "Hub không còn đủ xe đủ điều kiện sau khi cập nhật dữ liệu. Vui lòng đặt lại hoặc chọn Hub khác."
+            reservation["cancellation_reason"] = reason
+            record_audit_log(state, "SYSTEM", "CANCEL_RESERVATION_NO_VEHICLE",
+                             f"{reservation['reservation_id']}. {reason}", hub_id)
 
 
 @atomic
