@@ -1039,7 +1039,8 @@ def collect_live(
             except (TypeError, ValueError):
                 pass
         sync["last_attempt_at"] = now.isoformat(timespec="seconds")
-        sync["lease_until"] = (now + timedelta(seconds=180)).isoformat(timespec="seconds")
+        # Use POLL_INTERVALS for lease duration
+        sync["lease_until"] = (now + timedelta(seconds=POLL_INTERVALS["vehicle_status"])).isoformat(timespec="seconds")
         sync["last_result"] = "running"
         sync["last_sources"] = {}
         return True
@@ -1055,9 +1056,14 @@ def collect_live(
     received_total = 0
     sources: dict[str, str] = {}
     jobs = {}
+
+    # Load previous poll state for conditional GET
+    state = get_state()
+    gbfs_poll_state = state.get("sensor_refresh", {}).get("gbfs_poll_state", {})
+
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="sensor-provider") as pool:
         if gbfs_url:
-            jobs["GBFS"] = pool.submit(read_gbfs, gbfs_url, gbfs_station_map)
+            jobs["GBFS"] = pool.submit(read_gbfs, gbfs_url, gbfs_station_map, gbfs_poll_state)
         else:
             sources["GBFS"] = "Chưa cấu hình gbfs_feed_url."
         if plug_api_key:
@@ -1065,12 +1071,14 @@ def collect_live(
         else:
             sources["Plug Charging"] = "Chưa cấu hình plug_api_key."
         fetched: dict[str, tuple[list[dict[str, Any]], str]] = {}
+        gbfs_poll_state_updated = {}
         for future in as_completed(jobs.values()):
             provider = next(name for name, job in jobs.items() if job is future)
             try:
                 result = future.result()
                 if provider == "GBFS":
-                    system_id, rows = result
+                    system_id, rows, poll_state = result
+                    gbfs_poll_state_updated = poll_state
                     message = f"Đã đọc {len(rows)} bản tin từ {system_id}."
                 else:
                     rows = result
@@ -1079,6 +1087,11 @@ def collect_live(
             except (SensorSourceError, KeyError, TypeError, ValueError) as exc:
                 sources[provider] = str(exc) or f"{provider} payload không đúng cấu trúc hỗ trợ."
                 _record_refresh_progress(provider, sources[provider])
+
+        # Save updated poll state
+        if gbfs_poll_state_updated:
+            sync_state = state.setdefault("sensor_refresh", {})
+            sync_state["gbfs_poll_state"] = gbfs_poll_state_updated
 
         current_state = get_state()
         preferred_vehicle_ids = {

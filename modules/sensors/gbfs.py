@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from typing import Any
 
-from modules.sensors.http import SensorSourceError, get_json
+from modules.sensors.http import SensorSourceError, get_json, get_json_conditional
 
 
 def _localized_data(document: dict[str, Any]) -> dict[str, Any]:
@@ -31,12 +31,36 @@ def _feed_urls(discovery_url: str) -> tuple[dict[str, str], dict[str, Any]]:
     return urls, document
 
 
-def _feed(urls: dict[str, str], *names: str) -> dict[str, Any] | None:
+def _feed(
+    urls: dict[str, str],
+    *names: str,
+    poll_state: dict | None = None,
+    feed_name: str | None = None
+) -> tuple[dict[str, Any] | None, dict | None]:
+    """Fetch a feed with conditional GET. Returns (document, updated_poll_state_for_feed)."""
     url = next((urls[name] for name in names if name in urls), None)
     if not url:
-        return None
-    document, _ = get_json(url)
-    return document
+        return None, None
+
+    # Get previous poll state for this feed
+    prev_state = (poll_state or {}).get(feed_name, {}) if feed_name else {}
+    prev_etag = prev_state.get("etag")
+    prev_last_modified = prev_state.get("last_modified")
+
+    document, new_etag, new_last_modified, status = get_json_conditional(
+        url, etag=prev_etag, last_modified=prev_last_modified
+    )
+
+    updated_state = None
+    if feed_name:
+        updated_state = {
+            "etag": new_etag,
+            "last_modified": new_last_modified,
+            "last_poll_time": datetime.now().astimezone().isoformat(),
+            "status": status,
+        }
+
+    return document, updated_state
 
 
 def _value_time(document: dict[str, Any] | None, item: dict[str, Any] | None = None) -> str | None:
