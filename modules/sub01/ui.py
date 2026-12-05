@@ -5,7 +5,9 @@ from __future__ import annotations
 from datetime import datetime
 from html import escape
 import inspect
+import json
 import streamlit as st
+import streamlit.components.v1 as components
 
 from modules.sub01.service import (
     create_reservation,
@@ -641,6 +643,7 @@ def render(state: dict, current_user: dict) -> None:
 
         hub_name = hub_by_id.get(rsv["hub_id"], {}).get("name", rsv["hub_id"])
         spaced_code = " ".join(list(str(rsv["pickup_code"])))
+        raw_code = str(rsv["pickup_code"])
 
         st.markdown(
             f"""
@@ -673,6 +676,94 @@ def render(state: dict, current_user: dict) -> None:
             </div>
             """,
             unsafe_allow_html=True,
+        )
+
+        components.html(
+            f"""
+            <!DOCTYPE html>
+            <html>
+            <head>
+            <style>
+            * {{ box-sizing: border-box; margin: 0; padding: 0; font-family: "Source Sans Pro", -apple-system, BlinkMacSystemFont, sans-serif; }}
+            body {{ background: transparent; }}
+            .box {{
+                background: #F8FAFC;
+                border: 1px solid #E2E8F0;
+                border-radius: 14px;
+                padding: 12px 14px;
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                gap: 8px;
+                margin-top: 8px;
+            }}
+            .lbl {{ font-size: 11px; font-weight: 700; color: #64748B; letter-spacing: 0.02em; }}
+            .code {{ font-size: 21px; font-weight: 900; letter-spacing: 0.16em; color: #0F172A; margin-top: 2px; }}
+            .btn {{
+                background: #FFFFFF;
+                border: 1px solid #E2E8F0;
+                border-radius: 10px;
+                padding: 7px 12px;
+                font-size: 12px;
+                font-weight: 700;
+                color: #0F172A;
+                cursor: pointer;
+                white-space: nowrap;
+                transition: all 0.15s ease;
+            }}
+            .btn:hover {{ border-color: #8CE600; background: #F7FEE7; }}
+            .btn.copied {{ background: #DCFCE7; border-color: #86EFAC; color: #15803D; }}
+            </style>
+            </head>
+            <body>
+                <div class="box">
+                    <div>
+                        <div class="lbl">MÃ NHẬN XE (PICKUP CODE)</div>
+                        <div class="code">{escape(spaced_code)}</div>
+                    </div>
+                    <button id="copy-btn" class="btn" type="button">📋 Sao chép</button>
+                </div>
+                <script>
+                (function() {{
+                    const code = {json.dumps(raw_code)};
+                    const btn = document.getElementById("copy-btn");
+                    function markCopied() {{
+                        btn.textContent = "✓ Đã sao chép";
+                        btn.classList.add("copied");
+                        setTimeout(function() {{
+                            btn.textContent = "📋 Sao chép";
+                            btn.classList.remove("copied");
+                        }}, 2000);
+                    }}
+                    function fallbackCopy(text) {{
+                        const ta = document.createElement("textarea");
+                        ta.value = text;
+                        ta.style.position = "fixed";
+                        ta.style.opacity = "0";
+                        document.body.appendChild(ta);
+                        ta.focus();
+                        ta.select();
+                        try {{
+                            document.execCommand("copy");
+                            markCopied();
+                        }} catch (err) {{}}
+                        document.body.removeChild(ta);
+                    }}
+                    btn.addEventListener("click", function() {{
+                        if (navigator.clipboard && navigator.clipboard.writeText) {{
+                            navigator.clipboard.writeText(code).then(markCopied).catch(function() {{
+                                fallbackCopy(code);
+                            }});
+                        }} else {{
+                            fallbackCopy(code);
+                        }}
+                    }});
+                }})();
+                </script>
+            </body>
+            </html>
+            """,
+            height=78,
         )
 
         if st.button("Đến nhận xe →", type="primary", key="s1_succ_goto_pickup", **_FULL):

@@ -62,6 +62,7 @@ POLL_INTERVALS = {
 }
 # Backward compat
 _AUTO_REFRESH_INTERVAL_SECONDS = POLL_INTERVALS["vehicle_status"]
+# Backoff constants for retry on failure
 _AUTO_REFRESH_BACKOFF_BASE_SECONDS = 60
 _AUTO_REFRESH_BACKOFF_MAX_SECONDS = 1800
 # Foreign feeds can contain far more resources than the local demo. A random
