@@ -53,7 +53,15 @@ _CSV_FIELDS = (
     "sensor_id", "hub_id", "source_hub_id", "source_entity_id", "entity_type", "entity_id",
     "metric", "value", "unit", "observed_at", "received_at", "quality", "source",
 )
-_AUTO_REFRESH_INTERVAL_SECONDS = 180
+
+# Poll intervals per feed type (seconds)
+POLL_INTERVALS = {
+    "vehicle_status": 30,
+    "station_status": 60,
+    "charging": 60,
+}
+# Backward compat
+_AUTO_REFRESH_INTERVAL_SECONDS = POLL_INTERVALS["vehicle_status"]
 _AUTO_REFRESH_BACKOFF_BASE_SECONDS = 60
 _AUTO_REFRESH_BACKOFF_MAX_SECONDS = 1800
 # Foreign feeds can contain far more resources than the local demo. A random
