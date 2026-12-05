@@ -694,10 +694,10 @@ if st.session_state.get("mobility_ui_owner") != current_user["user_id"]:
 
 expire_unused_schedules(state)
 expire_unused_parking_reservations(state)
+start_sensor_refresh_scheduler()
 role = current_user["role"]
 
 if role == ROLE_OPERATOR:
-    start_sensor_refresh_scheduler()
     requested_page = st.session_state.pop("sub05_nav_request", None)
     request_map = {
         "Tổng quan mạng lưới": "network",

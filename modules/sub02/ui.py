@@ -5,7 +5,9 @@ from __future__ import annotations
 from datetime import datetime
 from html import escape
 import inspect
+import json
 import streamlit as st
+import streamlit.components.v1 as components
 
 from modules.sub01.service import cancel_reservation, get_hub_list, get_student_reservations
 from modules.sub02.service import (
@@ -339,8 +341,14 @@ def render(state: dict, current_user: dict) -> None:
             avail_vehs,
             key=lambda v: (0 if v["vehicle_type"] == pref_type else 1, -v["battery_level"]),
         )
+        def _veh_option_label(v: dict) -> str:
+            t_lbl = "Xe đạp điện" if v["vehicle_type"] == "ELECTRIC_BICYCLE" else "Xe máy điện"
+            rng = v.get("range_meters")
+            rng_txt = f" · ~{rng / 1000:.1f} km" if isinstance(rng, (int, float)) and rng > 0 else ""
+            return f"{v['vehicle_id']} · {t_lbl} (Pin {v['battery_level']}%{rng_txt})"
+
         veh_labels = {
-            f"{v['vehicle_id']} · {'Xe đạp điện' if v['vehicle_type'] == 'ELECTRIC_BICYCLE' else 'Xe máy điện'} (Pin {v['battery_level']}%)": v["vehicle_id"]
+            _veh_option_label(v): v["vehicle_id"]
             for v in sorted_vehs
         }
         chosen_veh_lbl = st.selectbox("Xe nhận tại bãi", list(veh_labels.keys()), key="s2_pu_veh")
@@ -757,10 +765,11 @@ def render(state: dict, current_user: dict) -> None:
 
     for rsv in pending_rsvs:
         hub_name = hub_map.get(rsv["hub_id"], rsv["hub_id"])
-        spaced_code = " ".join(list(str(rsv["pickup_code"])))
+        raw_code = str(rsv["pickup_code"])
+        spaced_code = " ".join(list(raw_code))
         st.markdown(
             f"""
-            <div class="s2-rsv-card">
+            <div class="s2-rsv-card" style="margin-bottom:6px;">
                 <div style="display:flex;justify-content:space-between;align-items:center;">
                     <div>
                         <div style="font-size:0.7rem;font-weight:700;color:#64748B;">MÃ: {escape(rsv['reservation_id'])}</div>
@@ -768,20 +777,99 @@ def render(state: dict, current_user: dict) -> None:
                     </div>
                     <span class="s2-veh-icon">🚲</span>
                 </div>
-                <div class="s2-pickup-box">
-                    <div>
-                        <div style="font-size:0.68rem;font-weight:700;color:#64748B;">MÃ NHẬN XE (PICKUP CODE)</div>
-                        <div style="font-size:1.35rem;font-weight:900;letter-spacing:0.16em;color:#0F172A;">{escape(spaced_code)}</div>
-                    </div>
-                    <span style="background:#FFFFFF;border:1px solid #E2E8F0;border-radius:10px;padding:5px 10px;font-size:0.74rem;font-weight:700;">📋 Sao chép</span>
-                </div>
-                <div style="display:flex;justify-content:space-between;font-size:0.78rem;margin-top:6px;">
+                <div style="display:flex;justify-content:space-between;font-size:0.78rem;margin-top:8px;">
                     <span style="color:#64748B;">Hạn chót đến trạm:</span>
                     <span style="font-weight:800;color:#0F172A;">{escape(_fmt_hhmm(rsv['expires_at']))}</span>
                 </div>
             </div>
             """,
             unsafe_allow_html=True,
+        )
+        components.html(
+            f"""
+            <!DOCTYPE html>
+            <html>
+            <head>
+            <style>
+            * {{ box-sizing: border-box; margin: 0; padding: 0; font-family: "Source Sans Pro", -apple-system, BlinkMacSystemFont, sans-serif; }}
+            body {{ background: transparent; }}
+            .box {{
+                background: #F8FAFC;
+                border: 1px solid #E2E8F0;
+                border-radius: 14px;
+                padding: 12px 14px;
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                gap: 8px;
+            }}
+            .lbl {{ font-size: 11px; font-weight: 700; color: #64748B; letter-spacing: 0.02em; }}
+            .code {{ font-size: 21px; font-weight: 900; letter-spacing: 0.16em; color: #0F172A; margin-top: 2px; }}
+            .btn {{
+                background: #FFFFFF;
+                border: 1px solid #E2E8F0;
+                border-radius: 10px;
+                padding: 7px 12px;
+                font-size: 12px;
+                font-weight: 700;
+                color: #0F172A;
+                cursor: pointer;
+                white-space: nowrap;
+                transition: all 0.15s ease;
+            }}
+            .btn:hover {{ border-color: #8CE600; background: #F7FEE7; }}
+            .btn.copied {{ background: #DCFCE7; border-color: #86EFAC; color: #15803D; }}
+            </style>
+            </head>
+            <body>
+                <div class="box">
+                    <div>
+                        <div class="lbl">MÃ NHẬN XE (PICKUP CODE)</div>
+                        <div class="code">{escape(spaced_code)}</div>
+                    </div>
+                    <button id="copy-btn" class="btn" type="button">📋 Sao chép</button>
+                </div>
+                <script>
+                (function() {{
+                    const code = {json.dumps(raw_code)};
+                    const btn = document.getElementById("copy-btn");
+                    function markCopied() {{
+                        btn.textContent = "✓ Đã sao chép";
+                        btn.classList.add("copied");
+                        setTimeout(function() {{
+                            btn.textContent = "📋 Sao chép";
+                            btn.classList.remove("copied");
+                        }}, 2000);
+                    }}
+                    function fallbackCopy(text) {{
+                        const ta = document.createElement("textarea");
+                        ta.value = text;
+                        ta.style.position = "fixed";
+                        ta.style.opacity = "0";
+                        document.body.appendChild(ta);
+                        ta.focus();
+                        ta.select();
+                        try {{
+                            document.execCommand("copy");
+                            markCopied();
+                        }} catch (err) {{}}
+                        document.body.removeChild(ta);
+                    }}
+                    btn.addEventListener("click", function() {{
+                        if (navigator.clipboard && navigator.clipboard.writeText) {{
+                            navigator.clipboard.writeText(code).then(markCopied).catch(function() {{
+                                fallbackCopy(code);
+                            }});
+                        }} else {{
+                            fallbackCopy(code);
+                        }}
+                    }});
+                }})();
+                </script>
+            </body>
+            </html>
+            """,
+            height=78,
         )
 
         if st.button("⊞ Quét mã QR nhận xe tại trạm", type="primary", key=f"s2_qr_{rsv['reservation_id']}", **_FULL):

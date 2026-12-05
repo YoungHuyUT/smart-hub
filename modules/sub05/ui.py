@@ -740,6 +740,7 @@ def _page_overview(data: dict, user: str) -> None:
                     ):
                         started = schedule_sensor_refresh(force=True)
                         st.session_state["s5_sensor_api_flash"] = {"started": started}
+                        st.rerun()
                 with whatif_col:
                     st.button(
                         "Chạy What-if →",
@@ -784,7 +785,7 @@ def _page_overview(data: dict, user: str) -> None:
                 )
 
     with st.expander("Dữ liệu sensor · luồng thu thập", expanded=False):
-        st.caption("GBFS và Plug Charging cung cấp số liệu tham khảo. Xe, ô và trụ dùng để giao dịch lấy từ kho vận hành.")
+        st.caption("GBFS (Dott Dubai) và Plug Charging (OCPI 2.2.1) được đồng bộ vào nguồn xe & trụ sạc dùng chung cho cả Student và Operator.")
         if st.button("Ghi snapshot cảm biến mô phỏng", key="s5_capture_demo_sensor"):
             result = sensor_service.collect()
             st.toast(f"Đã ghi {result['accepted']} bản tin mô phỏng.")
@@ -808,7 +809,7 @@ def _page_overview(data: dict, user: str) -> None:
             )
         left, _ = st.columns([2, 5], vertical_alignment="center")
         left.metric("Bản tin đã nhận", feed["total"])
-        st.caption("Snapshot API được ghi tự động sau mỗi lần cập nhật; không dùng 50 xe seed làm snapshot GBFS.")
+        st.caption("Snapshot API được ghi và đồng bộ tự động vào kho xe/trụ sạc (giữ nguyên các chuyến đi, đặt lịch và sự cố đang mở).")
         api_result = st.session_state.pop("s5_sensor_api_flash", None)
         if api_result:
             if api_result["started"]:
@@ -847,15 +848,29 @@ def _page_overview(data: dict, user: str) -> None:
 def _render_operator_inventory(data: dict) -> None:
     totals = data["totals"]
     sensor_summaries = sensor_service.get_hub_summaries()
-    cards = [
-        ("Khả dụng", totals["free"], f"AVAILABLE · trên tổng {totals['total']} xe", "lime"),
+    parking_free = sum(h["parking"]["free"] for h in data["hubs"])
+    parking_total = sum(h["parking"]["total"] for h in data["hubs"])
+    charging_free = sum(h["charging"]["free"] for h in data["hubs"])
+    charging_total = sum(h["charging"]["total"] for h in data["hubs"])
+    vehicle_cards = [
+        ("Khả dụng", totals["free"], f"AVAILABLE · / {totals['total']} xe", "lime"),
         ("Đang dùng", totals["in_use"], "IN_USE", "plain"),
-        ("Đã đặt", totals["held"], "Trong số xe khả dụng", "blue"),
-        ("Sự cố", totals["unavailable"], "UNAVAILABLE", "red"),
+        ("Đã đặt", totals["held"], "RESERVED · giữ chỗ", "blue"),
+        ("Đang sạc", totals["charging"], "CHARGING", "plain"),
         ("Điều chuyển", totals["transiting"], "TRANSITING", "green"),
+        ("Sự cố xe", totals["unavailable"], "UNAVAILABLE", "red"),
     ]
-    columns = st.columns(5)
-    for column, (label, value, foot, tone) in zip(columns, cards):
+    columns = st.columns(6)
+    for column, (label, value, foot, tone) in zip(columns, vehicle_cards):
+        column.markdown(_metric_card(label, value, foot, tone), unsafe_allow_html=True)
+
+    infra_cards = [
+        ("Chỗ đỗ trống", f"{parking_free}/{parking_total}", "AVAILABLE · Bãi đỗ toàn mạng", "plain"),
+        ("Trụ sạc rảnh", f"{charging_free}/{charging_total}", "AVAILABLE · Plug Charging OCPI", "blue"),
+        ("Sự cố đang mở", data["open_incidents"], "OPEN · Cần xử lý", "red" if data["open_incidents"] else "plain"),
+    ]
+    infra_cols = st.columns(3)
+    for column, (label, value, foot, tone) in zip(infra_cols, infra_cards):
         column.markdown(_metric_card(label, value, foot, tone), unsafe_allow_html=True)
 
     with st.container(border=True, key="s5_panel_hubs"):
@@ -898,14 +913,14 @@ def _render_operator_inventory(data: dict) -> None:
                 if sample:
                     details = []
                     if sample["vehicle_total"]:
-                        details.append(f"xe {sample['available_vehicles']}/{sample['vehicle_total']} khả dụng")
+                        details.append(f"xe {sample['available_vehicles']}/{sample['vehicle_total']} từ GBFS")
                     if sample["battery_average"] is not None:
                         details.append(f"pin TB {sample['battery_average']}%")
                     if sample["connector_total"]:
-                        details.append(f"trụ sạc {sample['available_connectors']}/{sample['connector_total']} rảnh")
+                        details.append(f"trụ {sample['available_connectors']}/{sample['connector_total']} từ Plug Charging")
                     if sample.get("latest_at"):
                         details.append(f"cập nhật {sample['latest_at']}")
-                    freshness_label = "API mẫu · còn mới" if sample["fresh"] else "API mẫu đã cũ"
+                    freshness_label = "Đồng bộ GBFS + Plug Charging · còn mới" if sample["fresh"] else "Đồng bộ GBFS + Plug Charging · đã cũ"
                     freshness_color = "#527A18" if sample["fresh"] else "#9A6700"
                     right_col.markdown(
                         '<div style="margin-top:8px;padding:6px 10px;border:1px solid #DDE9C5;'
@@ -1258,7 +1273,47 @@ def _page_dispatch(data: dict, user: str) -> None:
                 for key in qty_keys:
                     st.session_state.pop(key, None)
                 st.session_state.pop("sub05_dispatch_recommendation", None)
+                st.session_state.pop("sub05_dispatch_recommendation_meta", None)
             st.rerun()
+
+    if recommendation:
+        preview_vehicles = []
+        for vtype, qty in quantities.items():
+            if qty > 0:
+                pool = [v for v in info["vehicles"] if v["vehicle_type"] == vtype]
+                preview_vehicles.extend(pool[:qty])
+        with st.container(border=True, key="s5_panel_dispatch_preview"):
+            p_head, p_btn = _cols([5.2, 1.2], vertical_alignment="center")
+            p_head.markdown(
+                '<div class="s5-h" style="margin:0">Bảng kiểm tra xe điều chuyển theo đề xuất What-if</div>',
+                unsafe_allow_html=True,
+            )
+            if p_btn.button("Bỏ đề xuất", key="sub05_clear_rec", **_FULL):
+                st.session_state.pop("sub05_dispatch_recommendation", None)
+                st.session_state.pop("sub05_dispatch_recommendation_meta", None)
+                for key in qty_keys:
+                    st.session_state.pop(key, None)
+                st.rerun()
+            meta = st.session_state.get("sub05_dispatch_recommendation_meta") or {}
+            if meta.get("reason"):
+                st.caption(meta["reason"])
+            if preview_vehicles:
+                import pandas as pd
+
+                preview_rows = [
+                    {
+                        "Mã xe": v["vehicle_id"],
+                        "Loại xe": _type_label(v["vehicle_type"]),
+                        "Pin": f"{v['battery_level']}%",
+                        "Hub nguồn": hubs.get(src, src),
+                        "Hub đích": hubs.get(tgt, tgt),
+                        "Trạng thái": "Chờ Operator xác nhận",
+                    }
+                    for v in preview_vehicles
+                ]
+                st.dataframe(pd.DataFrame(preview_rows), hide_index=True, use_container_width=True)
+            else:
+                st.info("Chưa có xe được chọn trong đề xuất hiện tại; hãy điều chỉnh số lượng ở biểu mẫu phía trên.")
 
     orders = service.get_dispatch_orders()
     with st.container(border=True, key="s5_panel_dispatch_log"):

@@ -316,9 +316,23 @@ def _go_operator_page(label, hub_id=None, recommendation=None):
         st.session_state["sub05_tgt"] = target_hub_id
     quantities = recommendation.get("quantities", {})
     if source_hub_id and quantities:
-        for vehicle_type, quantity in quantities.items():
-            st.session_state[f"sub05_qty_{source_hub_id}_{vehicle_type}"] = int(quantity)
+        for vehicle_type in ("ELECTRIC_BICYCLE", "ELECTRIC_MOTORCYCLE"):
+            st.session_state[f"sub05_qty_{source_hub_id}_{vehicle_type}"] = int(quantities.get(vehicle_type, 0))
         st.session_state["sub05_dispatch_recommendation"] = recommendation.get("action", "")
+        st.session_state["sub05_dispatch_recommendation_meta"] = {
+            "action": recommendation.get("action", ""),
+            "reason": recommendation.get("reason", ""),
+            "source_hub_id": source_hub_id,
+            "target_hub_id": target_hub_id,
+            "quantities": dict(quantities),
+        }
+    elif recommendation.get("nav_target") in ("charging", "resources"):
+        st.session_state["sub04_whatif_recommendation"] = {
+            "action": recommendation.get("action", ""),
+            "reason": recommendation.get("reason", ""),
+            "hub_id": target_hub_id,
+            "page": recommendation.get("nav_target"),
+        }
     st.session_state["sub05_nav_request"] = label
 
 

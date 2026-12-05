@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 from functools import lru_cache
 from hashlib import sha256
-import random
+from hashlib import sha256
 from pathlib import Path
 from threading import Event, Lock, Thread
 from typing import Any, Protocol
@@ -59,7 +59,7 @@ _AUTO_REFRESH_BACKOFF_MAX_SECONDS = 1800
 # Foreign feeds can contain far more resources than the local demo. A random
 # 5% sample yields about 19 vehicles and 4-5 EVSEs per Hub for the current feeds.
 DEMO_SENSOR_SCALE_RATIO = 0.05
-GBFS_DEMO_SAMPLING_VERSION = "five-percent-random-v1"
+GBFS_DEMO_SAMPLING_VERSION = "five-percent-stable-v2"
 # Non-uniform demo distribution so a 5% live sample looks like a real network.
 # It is only a mapping policy; vehicle and connector records remain API records.
 _DEMO_HUB_DISTRIBUTION = {
@@ -229,6 +229,7 @@ def _latest_sensor_snapshots(state: dict[str, Any]) -> dict[str, Any]:
     raw_gbfs = snapshots.get("GBFS")
     if not raw_gbfs or raw_gbfs.get("demo_sampling") in {
         GBFS_DEMO_SAMPLING_VERSION,
+        "five-percent-random-v1",
         "two-percent-random-v1",
     }:
         # A previously scaled 2% snapshot cannot be expanded without refetching
@@ -257,9 +258,9 @@ def _latest_sensor_snapshots(state: dict[str, Any]) -> dict[str, Any]:
             quotas[hub_id] += 1
         selected: set[tuple[str, str]] = set()
         for hub_id, ids in groups.items():
-            ordered = sorted(ids)
+            ordered = _deterministic_order(hub_id, ids)
             quota = min(len(ordered), quotas.get(hub_id, 0))
-            selected.update((hub_id, source_id) for source_id in random.sample(ordered, quota))
+            selected.update((hub_id, source_id) for source_id in ordered[:quota])
         gbfs["entities"] = [
             entity for entity in entities
             if entity.get("entity_type") != "vehicle"
@@ -291,9 +292,9 @@ def _latest_sensor_snapshots(state: dict[str, Any]) -> dict[str, Any]:
             )[:plug_remainder]:
                 plug_quotas[hub_id] += 1
             for hub_id, ids in by_hub.items():
-                ordered = sorted(source_ids[hub_id])
+                ordered = _deterministic_order(hub_id, source_ids[hub_id])
                 quota = min(len(ordered), plug_quotas.get(hub_id, 0))
-                chosen.update((hub_id, source_id) for source_id in random.sample(ordered, quota))
+                chosen.update((hub_id, source_id) for source_id in ordered[:quota])
             plug["entities"] = [
                 entity for entity in plug.get("entities", [])
                 if entity.get("entity_type") != "charging_point"
@@ -329,6 +330,7 @@ def _warm_legacy_snapshot_cache() -> None:
         return
     if snapshots:
         _merge_legacy_snapshot_cache(snapshots)
+    sync_snapshots_to_operational_state()
 
 
 def _is_valid(reading: dict[str, Any], state: dict[str, Any]) -> bool:
@@ -479,6 +481,8 @@ def start_live_refresh_scheduler(**config: Any) -> bool:
             return False
         _AUTO_REFRESH_SCHEDULER_STARTED = True
 
+    if config.get("gbfs_url") or config.get("plug_api_key"):
+        sync_snapshots_to_operational_state()
     Thread(target=_warm_legacy_snapshot_cache, name="sensor-snapshot-cache", daemon=True).start()
 
     def run() -> None:
@@ -546,9 +550,25 @@ def _assign_sample_hubs(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return assigned
 
 
+def _deterministic_order(
+    hub_id: str, ids: set[str] | list[str], preferred_ids: set[str] | None = None
+) -> list[str]:
+    """Order source IDs stably per Hub, keeping previously active entities first."""
+    preferred = preferred_ids or set()
+    return sorted(
+        set(ids),
+        key=lambda source_id: (
+            0 if source_id in preferred else 1,
+            sha256(f"{hub_id}\x1f{source_id}".encode("utf-8")).hexdigest(),
+            source_id,
+        ),
+    )
+
+
 def _sample_entity_events(
     events: list[dict[str, Any]], *, entity_type: str, ratio: float | None = None,
     target_per_hub: int | dict[str, int] | None = None,
+    preferred_ids: set[str] | None = None,
 ) -> tuple[list[dict[str, Any]], float]:
     """Select real entities evenly per Hub and return the achieved scale ratio."""
     if ratio is not None and not 0 < ratio <= 1:
@@ -577,14 +597,14 @@ def _sample_entity_events(
         for hub_id in sorted(groups, key=lambda key: (-(exact[key] - quotas[key]), key))[:remainder]:
             quotas[hub_id] += 1
     for hub_id, ids in groups.items():
-        ordered = sorted(ids)
+        ordered = _deterministic_order(hub_id, ids, preferred_ids=preferred_ids)
         local_target = target_per_hub.get(hub_id, 0) if isinstance(target_per_hub, dict) else target_per_hub
         quota = (
             min(local_target or 0, len(ordered))
             if target_per_hub is not None
             else min(len(ordered), quotas.get(hub_id, 0))
         )
-        selected.update((hub_id, source_id) for source_id in random.sample(ordered, quota))
+        selected.update((hub_id, source_id) for source_id in ordered[:quota])
 
     kept = [
         event for event in events
@@ -636,9 +656,279 @@ def _scale_gbfs_station_events(events: list[dict[str, Any]], ratio: float) -> li
     return passthrough
 
 
-def _scale_gbfs_vehicle_events(events: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], float]:
-    """Select a random 5% of real API vehicles, proportional to mapped Hub sizes."""
-    return _sample_entity_events(events, entity_type="vehicle", ratio=DEMO_SENSOR_SCALE_RATIO)
+def _scale_gbfs_vehicle_events(
+    events: list[dict[str, Any]], *, preferred_ids: set[str] | None = None
+) -> tuple[list[dict[str, Any]], float]:
+    """Select a stable 5% of real API vehicles, proportional to mapped Hub sizes."""
+    return _sample_entity_events(
+        events, entity_type="vehicle", ratio=DEMO_SENSOR_SCALE_RATIO, preferred_ids=preferred_ids
+    )
+
+
+def _map_gbfs_vehicle_type(raw_type: Any) -> str:
+    text = str(raw_type or "").lower()
+    if "bicycle" in text or "bike" in text:
+        return "ELECTRIC_BICYCLE"
+    return "ELECTRIC_MOTORCYCLE"
+
+
+def _make_gbfs_vehicle_id(source_entity_id: str, used_ids: set[str]) -> str:
+    compact = "".join(ch for ch in source_entity_id.upper() if ch.isalnum())
+    prefix = compact[:6] if len(compact) >= 6 else sha256(source_entity_id.encode("utf-8")).hexdigest()[:6].upper()
+    candidate = f"DOTT-{prefix}"
+    if candidate not in used_ids:
+        return candidate
+    suffix = sha256(source_entity_id.encode("utf-8")).hexdigest()[:8].upper()
+    candidate = f"DOTT-{suffix}"
+    idx = 2
+    while candidate in used_ids:
+        candidate = f"DOTT-{suffix}-{idx}"
+        idx += 1
+    return candidate
+
+
+def _map_plug_status(raw_status: Any) -> str:
+    status = str(raw_status or "UNKNOWN").upper()
+    if status in {"AVAILABLE", "IN_USE", "RESERVED", "UNAVAILABLE"}:
+        return status
+    return "UNAVAILABLE"
+
+
+@atomic
+def sync_snapshots_to_operational_state() -> dict[str, int]:
+    """Synchronize live GBFS and Plug Charging snapshots into shared Student/Operator supply."""
+    state = get_state()
+    snapshots = _latest_sensor_snapshots(state)
+    synced_vehicles = 0
+    synced_points = 0
+    hub_timestamps: dict[str, str] = {}
+
+    gbfs_snap = snapshots.get("GBFS") or {}
+    gbfs_entities = [
+        entity for entity in gbfs_snap.get("entities", [])
+        if entity.get("entity_type") == "vehicle" and entity.get("hub_id")
+    ]
+    if gbfs_entities:
+        sched_req_ids = {
+            s.get("request_id")
+            for s in state.get("charging_schedules", [])
+            if s.get("status") in ("PROPOSED", "CONFIRMED", "IN_USE")
+        }
+        protected_vids = (
+            {t["vehicle_id"] for t in state.get("trips", []) if t.get("is_active") and t.get("vehicle_id")}
+            | {
+                vid
+                for o in state.get("dispatch_orders", [])
+                if o.get("status") in ("PREPARING", "TRANSITING")
+                for vid in o.get("vehicle_ids", [])
+            }
+            | {
+                r["vehicle_id"]
+                for r in state.get("shared_charging_requests", [])
+                if r.get("status") in ("PENDING", "CONFIRMED") and r.get("vehicle_id")
+            }
+            | {
+                r["vehicle_id"]
+                for r in state.get("shared_charging_requests", [])
+                if r.get("request_id") in sched_req_ids and r.get("vehicle_id")
+            }
+            | {
+                inc["resource_id"]
+                for inc in state.get("incidents", [])
+                if inc.get("status") == "OPEN" and inc.get("resource_type") == "VEHICLE"
+            }
+            | {
+                v["vehicle_id"]
+                for v in state.get("vehicles", [])
+                if v.get("incident_blocked")
+                or (
+                    v.get("source_entity_id")
+                    and v.get("status") in ("IN_USE", "CHARGING", "TRANSITING")
+                )
+            }
+        )
+        existing_vehicles = state.get("vehicles", [])
+        existing_by_source = {
+            str(v.get("source_entity_id")): v
+            for v in existing_vehicles
+            if v.get("source_entity_id")
+        }
+        new_vehicles: list[dict[str, Any]] = [
+            v for v in existing_vehicles if v.get("vehicle_id") in protected_vids
+        ]
+        used_vids = {str(v["vehicle_id"]) for v in new_vehicles}
+        protected_sources = {
+            str(v.get("source_entity_id"))
+            for v in new_vehicles
+            if v.get("source_entity_id")
+        }
+        for entity in gbfs_entities:
+            source_id = str(entity.get("source_entity_id") or "")
+            if not source_id or source_id in protected_sources:
+                continue
+            existing = existing_by_source.get(source_id)
+            if existing and str(existing.get("vehicle_id")) not in used_vids:
+                vid = str(existing["vehicle_id"])
+            else:
+                vid = _make_gbfs_vehicle_id(source_id, used_vids)
+            used_vids.add(vid)
+            metrics = entity.get("metrics", {})
+            raw_bat = metrics.get("battery_level")
+            if isinstance(raw_bat, (int, float)) and not isinstance(raw_bat, bool) and 0 <= raw_bat <= 100:
+                battery = int(round(raw_bat))
+            else:
+                battery = 80
+            raw_status = str(metrics.get("vehicle_status") or "AVAILABLE").upper()
+            status = "AVAILABLE" if raw_status == "AVAILABLE" else "UNAVAILABLE"
+            updated_at = entity.get("received_at") or gbfs_snap.get("captured_at")
+            hub_id = str(entity["hub_id"])
+            if updated_at and updated_at > hub_timestamps.get(hub_id, ""):
+                hub_timestamps[hub_id] = str(updated_at)
+            new_vehicles.append({
+                "vehicle_id": vid,
+                "hub_id": hub_id,
+                "vehicle_type": _map_gbfs_vehicle_type(metrics.get("vehicle_type")),
+                "battery_level": battery,
+                "status": status,
+                "source": entity.get("source") or gbfs_snap.get("source") or "GBFS",
+                "source_entity_id": source_id,
+                "source_hub_id": entity.get("source_hub_id"),
+                "source_vehicle_type": metrics.get("vehicle_type"),
+                "source_status": raw_status,
+                "range_meters": metrics.get("range_meters"),
+                "observed_at": entity.get("observed_at"),
+                "data_updated_at": updated_at,
+            })
+            synced_vehicles += 1
+
+        new_vehicles.sort(key=lambda item: (str(item.get("hub_id", "")), str(item.get("vehicle_id", ""))))
+        state["vehicles"] = new_vehicles
+
+        valid_vids = {v["vehicle_id"] for v in new_vehicles}
+        linked_vids = {
+            space["vehicle_id"]
+            for space in state.get("parking_spaces", [])
+            if space.get("vehicle_id") in valid_vids
+        }
+        for space in state.get("parking_spaces", []):
+            old_vid = space.get("vehicle_id")
+            if not old_vid or old_vid in valid_vids:
+                continue
+            replacement = next(
+                (
+                    v for v in new_vehicles
+                    if v["hub_id"] == space["hub_id"]
+                    and v["status"] == "AVAILABLE"
+                    and v["vehicle_id"] not in linked_vids
+                ),
+                None,
+            )
+            if replacement is not None:
+                space["vehicle_id"] = replacement["vehicle_id"]
+                linked_vids.add(replacement["vehicle_id"])
+            else:
+                space.pop("vehicle_id", None)
+                if space.get("status") == "IN_USE" and not space.get("incident_blocked"):
+                    space["status"] = "AVAILABLE"
+
+    plug_snap = snapshots.get("Plug Charging") or {}
+    plug_entities = [
+        entity for entity in plug_snap.get("entities", [])
+        if entity.get("entity_type") == "charging_point" and entity.get("hub_id")
+    ]
+    if plug_entities:
+        protected_pids = (
+            {
+                s["charging_point_id"]
+                for s in state.get("charging_schedules", [])
+                if s.get("status") in ("PROPOSED", "CONFIRMED", "IN_USE") and s.get("charging_point_id")
+            }
+            | {
+                r["preferred_charging_point_id"]
+                for r in state.get("charging_requests", [])
+                if r.get("status") in ("PENDING", "CONFIRMED") and r.get("preferred_charging_point_id")
+            }
+            | {
+                inc["resource_id"]
+                for inc in state.get("incidents", [])
+                if inc.get("status") == "OPEN" and inc.get("resource_type") == "CHARGING_POINT"
+            }
+            | {
+                p["charging_point_id"]
+                for p in state.get("charging_points", [])
+                if p.get("incident_blocked") or p.get("allocation_blocked")
+            }
+        )
+        existing_points = state.get("charging_points", [])
+        new_points: list[dict[str, Any]] = [
+            p for p in existing_points if p.get("charging_point_id") in protected_pids
+        ]
+        used_pids = {str(p["charging_point_id"]) for p in new_points}
+        live_by_source = {
+            str(entity.get("source_entity_id") or ""): entity
+            for entity in plug_entities
+            if entity.get("source_entity_id")
+        }
+        for p in new_points:
+            source_id = str(p.get("source_entity_id") or "")
+            if source_id and source_id in live_by_source:
+                live_ent = live_by_source[source_id]
+                updated_at = live_ent.get("received_at") or plug_snap.get("captured_at")
+                if updated_at:
+                    p["data_updated_at"] = updated_at
+                if live_ent.get("observed_at"):
+                    p["observed_at"] = live_ent["observed_at"]
+
+        for entity in plug_entities:
+            source_id = str(entity.get("source_entity_id") or "")
+            if not source_id:
+                continue
+            pid = f"PLUG-{source_id}"
+            if pid in used_pids:
+                # If protected point already covers this source_id, skip creating duplicate.
+                if any(str(p.get("source_entity_id") or "") == source_id for p in new_points):
+                    continue
+                loc_id = str(entity.get("source_hub_id") or entity.get("hub_id"))
+                pid = f"PLUG-{loc_id}-{source_id}"
+                if pid in used_pids:
+                    continue
+            used_pids.add(pid)
+            metrics = entity.get("metrics", {})
+            raw_status = str(metrics.get("connector_status") or "UNKNOWN").upper()
+            raw_kw = metrics.get("rated_power")
+            power_kw = (
+                round(float(raw_kw), 2)
+                if isinstance(raw_kw, (int, float)) and not isinstance(raw_kw, bool) and raw_kw > 0
+                else 7.0
+            )
+            updated_at = entity.get("received_at") or plug_snap.get("captured_at")
+            hub_id = str(entity["hub_id"])
+            if updated_at and updated_at > hub_timestamps.get(hub_id, ""):
+                hub_timestamps[hub_id] = str(updated_at)
+            new_points.append({
+                "charging_point_id": pid,
+                "hub_id": hub_id,
+                "status": _map_plug_status(raw_status),
+                "power_kw": power_kw,
+                "data_validity": "VALID",
+                "data_updated_at": updated_at,
+                "source": entity.get("source") or plug_snap.get("source") or "Plug Charging OCPI 2.2.1",
+                "source_entity_id": source_id,
+                "source_hub_id": entity.get("source_hub_id"),
+                "source_status": raw_status,
+                "observed_at": entity.get("observed_at"),
+            })
+            synced_points += 1
+
+        new_points.sort(key=lambda item: (str(item.get("hub_id", "")), str(item.get("charging_point_id", ""))))
+        state["charging_points"] = new_points
+
+    for hub in state.get("hubs", []):
+        ts = hub_timestamps.get(hub.get("hub_id", ""))
+        if ts and hub.get("data_validity", "VALID") == "VALID":
+            hub["data_updated_at"] = ts
+
+    return {"vehicles": synced_vehicles, "charging_points": synced_points}
 
 
 @atomic
@@ -755,9 +1045,23 @@ def collect_live(
                 sources[provider] = str(exc) or f"{provider} payload không đúng cấu trúc hỗ trợ."
                 _record_refresh_progress(provider, sources[provider])
 
+        current_state = get_state()
+        preferred_vehicle_ids = {
+            str(v.get("source_entity_id"))
+            for v in current_state.get("vehicles", [])
+            if v.get("source_entity_id")
+        }
+        preferred_point_ids = {
+            str(p.get("source_entity_id"))
+            for p in current_state.get("charging_points", [])
+            if p.get("source_entity_id")
+        }
+
         if "GBFS" in fetched:
             gbfs_rows = _assign_sample_hubs(fetched["GBFS"][0])
-            sampled_vehicles, sample_ratio = _scale_gbfs_vehicle_events(gbfs_rows)
+            sampled_vehicles, sample_ratio = _scale_gbfs_vehicle_events(
+                gbfs_rows, preferred_ids=preferred_vehicle_ids
+            )
             sampled_stations = _scale_gbfs_station_events(
                 gbfs_rows, sample_ratio or DEMO_SENSOR_SCALE_RATIO
             )
@@ -772,6 +1076,7 @@ def collect_live(
                 mapped_rows, _ = _sample_entity_events(
                     mapped_rows, entity_type="charging_point",
                     ratio=sample_ratio if "GBFS" in fetched else DEMO_SENSOR_SCALE_RATIO,
+                    preferred_ids=preferred_point_ids,
                 )
             received_total += len(mapped_rows)
             batch_rows.extend(mapped_rows)
@@ -779,6 +1084,7 @@ def collect_live(
             _record_refresh_progress(provider, message)
         if batch_rows:
             accepted_total = _persist_events(batch_rows)
+            sync_snapshots_to_operational_state()
     # Keep the last valid snapshot driving the demo if every configured source fails.
     if not received_total:
         _persist_events([])
