@@ -7,8 +7,8 @@ import logging
 from math import ceil
 from typing import Any
 
-from shared import enums
-from shared.labels import charging_point_label
+from shared import constants
+from shared.constants import charging_point_label
 from shared.state import (
     atomic,
     available_vehicle,
@@ -191,7 +191,7 @@ def _hub_rows() -> list[dict[str, Any]]:
         healthy_avail = [
             v
             for v in vehicles
-            if v["status"] == enums.VEHICLE_AVAILABLE and not v.get("incident_blocked")
+            if v["status"] == constants.VEHICLE_AVAILABLE and not v.get("incident_blocked")
         ]
         transiting = sum(
             v["vehicle_id"] in in_transit and not v.get("incident_blocked") for v in vehicles
@@ -235,7 +235,7 @@ def _hub_rows() -> list[dict[str, Any]]:
         unavailable_veh = sum(
             1
             for v in vehicles
-            if v["status"] == enums.VEHICLE_UNAVAILABLE or v.get("incident_blocked")
+            if v["status"] == constants.VEHICLE_UNAVAILABLE or v.get("incident_blocked")
         )
         rows.append(
             {
@@ -252,8 +252,8 @@ def _hub_rows() -> list[dict[str, Any]]:
                 "counts": {
                     "total": len(vehicles),
                     "free": available,
-                    "in_use": _count(vehicles, enums.VEHICLE_IN_USE),
-                    "charging": _count(vehicles, enums.VEHICLE_CHARGING),
+                    "in_use": _count(vehicles, constants.VEHICLE_IN_USE),
+                    "charging": _count(vehicles, constants.VEHICLE_CHARGING),
                     "unavailable": unavailable_veh,
                     "held": held,
                     "transiting": transiting,
@@ -424,9 +424,9 @@ def get_hub_detail(hub_id: str) -> dict[str, Any] | None:
     for v in state["vehicles"]:
         if v["hub_id"] != hub_id:
             continue
-        if v["status"] == enums.VEHICLE_AVAILABLE and v.get("incident_blocked"):
+        if v["status"] == constants.VEHICLE_AVAILABLE and v.get("incident_blocked"):
             status = "UNAVAILABLE"
-        elif v["status"] == enums.VEHICLE_AVAILABLE and v["vehicle_id"] in in_transit:
+        elif v["status"] == constants.VEHICLE_AVAILABLE and v["vehicle_id"] in in_transit:
             status = "TRANSITING"
         else:
             status = v["status"]
@@ -439,7 +439,7 @@ def get_hub_detail(hub_id: str) -> dict[str, Any] | None:
                 "status": status,
                 "location": {
                     "AVAILABLE": stall or "Bãi xe Hub",
-                    "TRANSITING": "Đang điều chuyển" if v["status"] == enums.VEHICLE_TRANSITING else "Chờ xuất xe",
+                    "TRANSITING": "Đang điều chuyển" if v["status"] == constants.VEHICLE_TRANSITING else "Chờ xuất xe",
                     "CHARGING": "Khu vực sạc",
                     "IN_USE": "Đang di chuyển",
                     "UNAVAILABLE": "Khu bảo trì",
@@ -503,7 +503,7 @@ def get_receiving_capacity(hub_id: str, *, exclude_order_id: str | None = None) 
     held_spaces = incoming_spaces(state, exclude_order_id)
     held_and_usable = sum(
         space["hub_id"] == hub_id
-        and space["status"] == enums.PARKING_AVAILABLE
+        and space["status"] == constants.PARKING_AVAILABLE
         and not space.get("incident_blocked")
         and space["space_id"] in held_spaces
         for space in state["parking_spaces"]
@@ -591,7 +591,7 @@ def _validate_dispatch(
 
     order = _find_order(exclude_order_id) if exclude_order_id else None
     arriving = order is not None and order["status"] == DISPATCH_TRANSITING
-    allowed_statuses = (enums.VEHICLE_AVAILABLE, enums.VEHICLE_TRANSITING) if arriving else (enums.VEHICLE_AVAILABLE,)
+    allowed_statuses = (constants.VEHICLE_AVAILABLE, constants.VEHICLE_TRANSITING) if arriving else (constants.VEHICLE_AVAILABLE,)
     in_transit = _transit_vehicle_ids(exclude_order_id)
     by_id = {v["vehicle_id"]: v for v in state["vehicles"]}
     problems = []
@@ -612,7 +612,7 @@ def _validate_dispatch(
     if not arriving:
         pool = sum(
             v["hub_id"] == source_hub_id
-            and v["status"] == enums.VEHICLE_AVAILABLE
+            and v["status"] == constants.VEHICLE_AVAILABLE
             and not v.get("incident_blocked")
             and v.get("battery_level", 0) >= MIN_OPERATING_BATTERY
             and v["vehicle_id"] not in in_transit
@@ -979,7 +979,7 @@ def _impact_and_action(info: dict[str, Any], hub: dict[str, Any]) -> tuple[str, 
             impact = f"Ảnh hưởng {len(active_scheds)} lịch sạc: {', '.join(active_scheds)}"
         elif draft_scheds:
             impact = f"Ảnh hưởng {len(draft_scheds)} đề xuất ({', '.join(draft_scheds)})"
-        elif status == enums.CHARGING_POINT_UNAVAILABLE:
+        elif status == constants.CHARGING_POINT_UNAVAILABLE:
             impact = "Giảm 1 cổng sạc khả dụng"
         else:
             impact = "Chưa ảnh hưởng lịch đã xác nhận"
@@ -987,7 +987,7 @@ def _impact_and_action(info: dict[str, Any], hub: dict[str, Any]) -> tuple[str, 
 
     if rtype == "VEHICLE":
         view_hub = {"label": "Xem trạm", "target": "hub"}
-        if status == enums.VEHICLE_IN_USE:
+        if status == constants.VEHICLE_IN_USE:
             return "Đang có khách thuê · Theo dõi xử lý an toàn", view_hub, affected_ids
         if hub["stale"]:
             return "Đã chặn cấp phát · Chờ dữ liệu mới để đánh giá số xe", view_hub, affected_ids
@@ -1029,7 +1029,7 @@ def _impact_and_action(info: dict[str, Any], hub: dict[str, Any]) -> tuple[str, 
         if active_prsv:
             impact = f"Ảnh hưởng phiếu đỗ {', '.join(active_prsv)}"
         else:
-            impact = "Giảm 1 chỗ đỗ khả dụng" if status == enums.PARKING_UNAVAILABLE else "Chưa ảnh hưởng vận hành"
+            impact = "Giảm 1 chỗ đỗ khả dụng" if status == constants.PARKING_UNAVAILABLE else "Chưa ảnh hưởng vận hành"
         return impact, {"label": "Tổng quan mạng lưới", "target": "overview"}, affected_ids
 
     pending_res = [
@@ -1074,7 +1074,7 @@ def get_incident_views(include_resolved: bool = False, *, hubs=None) -> list[dic
                 "resource_status": info["status"],
                 "location": (
                     "Đang trên hành trình"
-                    if info["status"] == enums.VEHICLE_IN_USE and info["resource_type"] == "VEHICLE"
+                    if info["status"] == constants.VEHICLE_IN_USE and info["resource_type"] == "VEHICLE"
                     else info["hub_name"]
                 ),
                 "impact": impact,

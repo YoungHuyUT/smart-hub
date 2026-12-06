@@ -12,7 +12,7 @@ from typing import Any
 
 import streamlit as st
 
-from shared.enums import ROLE_OPERATOR
+from shared.constants import ROLE_OPERATOR
 from modules.sub06.service import (
     SimulationInputError,
     cancel_simulation_session,
@@ -332,6 +332,7 @@ def _go_operator_page(label, hub_id=None, recommendation=None):
             "reason": recommendation.get("reason", ""),
             "hub_id": target_hub_id,
             "page": recommendation.get("nav_target"),
+            "vehicle_ids": recommendation.get("vehicle_ids", []),
         }
     st.session_state["sub05_nav_request"] = label
 

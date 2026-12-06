@@ -25,7 +25,7 @@ flowchart LR
     H[GBFS / Plug Charging hoặc cảm biến mô phỏng] --> I[Adapter telemetry]
     I --> J[Kho bản tin quan sát và CSV]
     J -->|Vùng Dữ liệu sensor| B
-    I -->|Khi bật API, đồng bộ mẫu hợp lệ| E
+    I -->|Khi bật API, chỉ đồng bộ bản tin đã ánh xạ| E
 ```
 
 - **Frontend (FE)** là màn Streamlit trên trình duyệt. Phiên của mỗi tab nhớ tài khoản, màn đang mở và giá trị đang nhập. Trình duyệt gửi sự kiện nút bấm qua kết nối của Streamlit.
@@ -64,7 +64,7 @@ Ví dụ bấm **Xác nhận trả xe** ở Student. SUB-02 kiểm tra chuyến 
 | Thuật ngữ | Vai trò trong bài |
 |---|---|
 | Telemetry | Bản tin quan sát gồm đối tượng, chỉ số, giá trị, nguồn và thời điểm đo hoặc nhận. |
-| HTTPS, GBFS, OCPI | Backend gọi nguồn đọc qua HTTPS. GBFS mô tả xe/trạm chia sẻ. Plug Charging công bố trụ, đầu kết nối và trạng thái qua OCPI. Dữ liệu gán vào Hub demo mang nhãn mẫu. |
+| HTTPS, GBFS, OCPI | Backend gọi nguồn đọc qua HTTPS. GBFS mô tả xe/trạm chia sẻ. Plug Charging công bố trụ, đầu kết nối và trạng thái qua OCPI. Crosswalk ID nguồn → Hub phải được khai báo rõ; không tự gán nguồn ngoài vào Hub địa phương. |
 | Adapter | Mã chuyển định dạng của từng nguồn về cùng dạng bản tin để Operator đọc và tải CSV. |
 | CSV | Tệp hàng cột để đọc hoặc dùng làm minh chứng. CSV runtime được tách khỏi các file SQLite. Tệp CSV lịch sử trong repo chỉ là dữ liệu tham khảo. |
 | BMS, EVSE | BMS quản lý và đo pin trên xe. EVSE là thiết bị cấp điện cho xe. Bản demo có thể ghi snapshot mô phỏng từ trạng thái hiện tại. |
@@ -72,7 +72,7 @@ Ví dụ bấm **Xác nhận trả xe** ở Student. SUB-02 kiểm tra chuyến 
 | SSE, WSS | SSE gửi sự kiện một chiều từ server đến Operator. WSS là WebSocket có TLS và hữu ích nếu cần kênh hai chiều riêng cho chuyến. Bản hiện tại cập nhật màn bằng cơ chế của Streamlit và đọc lại dữ liệu định kỳ. |
 | MQTT, broker | Hướng phát triển kênh bản tin cho thiết bị. Backend gửi lệnh khóa, thiết bị gửi phản hồi qua broker. Trong bản hiện tại, xác nhận khóa và mức pin trả xe được giả lập để kiểm tra quy trình. |
 
-Khi bật API, mẫu có pin và công suất hợp lệ được đưa vào kho demo. Bản tin thiếu phép đo vẫn hiển thị ở khu vực sensor. Nếu nguồn mất xe, hệ thống giữ phiếu cũ nhất trong số lượng có thể đáp ứng và thông báo hủy các phiếu còn lại cho Student. Trụ đã có lịch và báo không khả dụng sẽ hiện cảnh báo để Operator đổi trụ hoặc ngắt phiên an toàn. [GBFS](https://gbfs.org/documentation/reference/) · [PLUG Charging Open Data](https://plugcharging.co.uk/open-data)
+Khi bật API, bản tin có crosswalk hợp lệ được đưa vào kho vận hành và giữ nguyên số lượng nguồn; không áp dụng tỷ lệ scale cố định. Bản tin chưa ánh xạ được báo trong trạng thái làm mới và không được tính vào What-if. Bản tin thiếu phép đo vẫn hiển thị ở khu vực sensor nếu đã ánh xạ. Nếu nguồn mất xe, hệ thống giữ phiếu cũ nhất trong số lượng có thể đáp ứng và thông báo hủy các phiếu còn lại cho Student. Trụ đã có lịch và báo không khả dụng sẽ hiện cảnh báo để Operator đổi trụ hoặc ngắt phiên an toàn. [GBFS](https://gbfs.org/documentation/reference/) · [PLUG Charging Open Data](https://plugcharging.co.uk/open-data)
 
 Khi mở rộng, REST tiếp nhận thao tác như đặt và trả xe rồi gọi các service hiện có. SSE có thể thông báo cho Operator sau khi giao dịch đã ghi thành công. WSS có thể truyền cập nhật hai chiều của chuyến khi cần kênh riêng. Với MQTT, thiết bị thật cần có định danh khớp tài nguyên nội bộ. Backend đối chiếu loại, thời điểm và nguồn bản tin trước khi dùng làm căn cứ thay đổi trạng thái.
 

@@ -1,8 +1,4 @@
-"""Shared status values for the Smart E-Mobility Hub MVP.
-
-Keep these values canonical. A SUB must not create a second spelling for a
-status owned by another module.
-"""
+"""Shared status values, roles, and display labels for the Smart E-Mobility Hub."""
 
 # Roles
 ROLE_STUDENT = "Student"
@@ -39,3 +35,12 @@ CHARGING_REQUEST_PENDING = "PENDING"
 CHARGING_REQUEST_CONFIRMED = "CONFIRMED"
 CHARGING_REQUEST_CANCELLED = "CANCELLED"
 CHARGING_REQUEST_REJECTED = "REJECTED"
+
+
+def charging_point_label(point_id: str | None) -> str:
+    if not point_id:
+        return "—"
+    number = point_id.removeprefix("CP-")
+    if point_id.startswith("CP-") and number.isdecimal():
+        return f"Trụ #{int(number):02d}"
+    return point_id

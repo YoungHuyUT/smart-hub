@@ -11,7 +11,7 @@ from datetime import datetime, time, timedelta
 from typing import Any
 from uuid import uuid4
 
-from shared.enums import (
+from shared.constants import (
     CHARGING_REQUEST_CANCELLED,
     CHARGING_REQUEST_CONFIRMED,
     CHARGING_REQUEST_PENDING,

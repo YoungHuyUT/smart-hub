@@ -7,7 +7,7 @@ import logging
 from typing import Any
 
 from modules.sub01 import service as sub01_service
-from shared.enums import (
+from shared.constants import (
     PARKING_AVAILABLE,
     RESERVATION_CONSUMED,
     RESERVATION_PENDING,

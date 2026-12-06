@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
+from threading import Lock
 from typing import Any
 
 from modules.sensors.http import SensorSourceError, get_json, get_json_conditional
+
+_FEED_CACHE_LOCK = Lock()
+_FEED_DOCUMENT_CACHE: dict[str, dict[str, Any]] = {}
 
 
 def _localized_data(document: dict[str, Any]) -> dict[str, Any]:
@@ -50,6 +54,15 @@ def _feed(
     document, new_etag, new_last_modified, status = get_json_conditional(
         url, etag=prev_etag, last_modified=prev_last_modified
     )
+    if document is None:
+        with _FEED_CACHE_LOCK:
+            document = _FEED_DOCUMENT_CACHE.get(url)
+        if document is None:
+            document, headers = get_json(url)
+            new_etag = headers.get("ETag") or new_etag
+            new_last_modified = headers.get("Last-Modified") or new_last_modified
+    with _FEED_CACHE_LOCK:
+        _FEED_DOCUMENT_CACHE[url] = document
 
     updated_state = None
     if feed_name:
@@ -74,7 +87,11 @@ def _mapped_hub(source_station_id: str | None, station_map: dict[str, str]) -> s
     return station_map.get(str(source_station_id)) if source_station_id is not None else None
 
 
-def read_feed(discovery_url: str, station_map: dict[str, str] | None = None) -> tuple[str, list[dict[str, Any]]]:
+def read_feed(
+    discovery_url: str,
+    station_map: dict[str, str] | None = None,
+    poll_state: dict[str, dict[str, Any]] | None = None,
+) -> tuple[str, list[dict[str, Any]], dict[str, dict[str, Any]]]:
     """Read available vehicle/battery and station counts from a public GBFS system."""
     urls, discovery = _feed_urls(discovery_url)
     feed_jobs = {
@@ -84,16 +101,22 @@ def read_feed(discovery_url: str, station_map: dict[str, str] | None = None) -> 
         "vehicle_status": ("vehicle_status", "free_bike_status"),
     }
     documents: dict[str, dict[str, Any]] = {}
+    updated_poll_state: dict[str, dict[str, Any]] = {}
     failures: list[str] = []
     with ThreadPoolExecutor(max_workers=4, thread_name_prefix="gbfs-feed") as pool:
         futures = {
-            pool.submit(_feed, urls, *names): feed_name
+            pool.submit(
+                _feed, urls, *names, poll_state=poll_state, feed_name=feed_name
+            ): feed_name
             for feed_name, names in feed_jobs.items()
         }
         for future in as_completed(futures):
             feed_name = futures[future]
             try:
-                documents[feed_name] = future.result() or {}
+                document, state = future.result()
+                documents[feed_name] = document or {}
+                if state is not None:
+                    updated_poll_state[feed_name] = state
             except SensorSourceError as exc:
                 failures.append(f"{feed_name}: {exc}")
     system = documents.get("system_information", {})
@@ -201,4 +224,4 @@ def read_feed(discovery_url: str, station_map: dict[str, str] | None = None) -> 
         raise SensorSourceError(
             f"GBFS trả feed rỗng hoặc cấu trúc không được hỗ trợ.{f' {detail}' if detail else ''}"
         )
-    return str(system_id), events
+    return str(system_id), events, updated_poll_state

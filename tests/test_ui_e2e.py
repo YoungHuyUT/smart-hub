@@ -66,7 +66,7 @@ class StreamlitUIEndToEndTests(SQLiteTestCase):
 
         app.button(key="s1_pill_park").click().run()
         hub_cards_park = [b.key.rsplit("_", 1)[-1] for b in app.button if (b.key or "").startswith("s1_hub_")]
-        self.assertEqual(hub_cards_park, ["HUB-05", "HUB-02", "HUB-01", "HUB-03", "HUB-04"])
+        self.assertEqual(hub_cards_park, ["HUB-05", "HUB-02", "HUB-03", "HUB-01", "HUB-04"])
 
         app.button(key="s1_pill_chg").click().run()
         hub_cards_chg = [b.key.rsplit("_", 1)[-1] for b in app.button if (b.key or "").startswith("s1_hub_")]

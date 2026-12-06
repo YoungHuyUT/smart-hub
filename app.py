@@ -8,7 +8,7 @@ from urllib.parse import quote
 import streamlit as st
 
 from shared.auth import render_auth, sign_out
-from shared.enums import ROLE_OPERATOR
+from shared.constants import ROLE_OPERATOR
 from shared.state import ensure_demo_parking_capacity, get_state
 from modules.sub01.ui import render as render_sub01
 from modules.sub02.ui import render as render_sub02
@@ -33,46 +33,215 @@ _FULL = (
 
 
 # ===========================================================================
-# STUDENT MOBILE APP SHELL (440px, 4 Bottom Tabs — feature/student-ui)
+# STUDENT MOBILE APP SHELL (390px, 4 Bottom Tabs — feature/student-ui)
 # ===========================================================================
 _STUDENT_MOBILE_CSS = """
 <style>
-[data-testid="stAppViewContainer"] {
-    background-color: #F8FAFC;
+/* ===== DESIGN TOKENS (Minimalism & Swiss Style) ===== */
+:root {
+  /* Colors - Brand Green as Primary */
+  --color-primary: #8CE600;
+  --color-primary-hover: #7ED100;
+  --color-primary-soft: rgba(140, 230, 0, 0.12);
+  --color-primary-strong: #365314;
+  --color-on-primary: #0F172A;
+
+  --color-surface: #FFFFFF;
+  --color-surface-elevated: #FFFFFF;
+  --color-background: #F8FAFC;
+  --color-background-subtle: #F1F5F9;
+
+  --color-foreground: #0F172A;
+  --color-foreground-muted: #64748B;
+  --color-foreground-subtle: #94A3B8;
+
+  --color-border: #E2E8F0;
+  --color-border-strong: #CBD5E1;
+
+  --color-success: #16A34A;
+  --color-success-soft: #DCFCE7;
+  --color-warning: #F59E0B;
+  --color-warning-soft: #FEF3C7;
+  --color-error: #E11D48;
+  --color-error-soft: #FFE4E6;
+
+  /* Typography - Be Vietnam Pro for Vietnamese */
+  --font-sans: 'Be Vietnam Pro', 'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
+
+  --text-xs: 0.65rem;    /* 10.4px */
+  --text-sm: 0.75rem;    /* 12px */
+  --text-base: 0.875rem; /* 14px */
+  --text-lg: 1rem;       /* 16px */
+  --text-xl: 1.125rem;   /* 18px */
+  --text-2xl: 1.25rem;   /* 20px */
+  --text-3xl: 1.5rem;    /* 24px */
+  --text-4xl: 1.875rem;  /* 30px */
+
+  --font-normal: 400;
+  --font-medium: 500;
+  --font-semibold: 600;
+  --font-bold: 700;
+  --font-extrabold: 800;
+  --font-black: 900;
+
+  --leading-tight: 1.2;
+  --leading-snug: 1.375;
+  --leading-normal: 1.5;
+  --leading-relaxed: 1.625;
+
+  /* Spacing - 8dp rhythm */
+  --space-1: 0.25rem;  /* 4px */
+  --space-2: 0.5rem;   /* 8px */
+  --space-3: 0.75rem;  /* 12px */
+  --space-4: 1rem;     /* 16px */
+  --space-5: 1.25rem;  /* 20px */
+  --space-6: 1.5rem;   /* 24px */
+  --space-8: 2rem;     /* 32px */
+  --space-10: 2.5rem;  /* 40px */
+  --space-12: 3rem;    /* 48px */
+
+  /* Border Radius */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-2xl: 24px;
+  --radius-pill: 999px;
+  --radius-phone: 44px;
+
+  /* Shadows */
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-md: 0 4px 12px rgba(15, 23, 42, 0.06);
+  --shadow-lg: 0 12px 28px rgba(15, 23, 42, 0.1);
+  --shadow-xl: 0 20px 40px rgba(15, 23, 42, 0.14);
+  --shadow-inner: inset 0 1px 2px rgba(15, 23, 42, 0.03);
+
+  /* Touch Targets - 44pt minimum (iOS) / 48dp (Android) */
+  --touch-target-min: 44px;
+  --touch-target-comfy: 48px;
+
+  /* Transitions */
+  --transition-fast: 120ms ease-out;
+  --transition-base: 200ms ease-out;
+  --transition-slow: 300ms ease-out;
+
+  /* Safe Areas */
+  --safe-top: env(safe-area-inset-top, 0);
+  --safe-bottom: env(safe-area-inset-bottom, 0);
+  --safe-left: env(safe-area-inset-left, 0);
+  --safe-right: env(safe-area-inset-right, 0);
+
+  /* Z-index Scale */
+  --z-base: 1;
+  --z-dropdown: 100;
+  --z-sticky: 200;
+  --z-modal: 500;
+  --z-toast: 1000;
+  --z-tooltip: 1100;
 }
-[data-testid="stHeader"] {
+
+/* ===== PAGE BACKGROUND ===== */
+[data-testid="stAppViewContainer"] {
+    background-color: var(--color-background);
+    background-image:
+        radial-gradient(circle at 20% 20%, var(--color-primary-soft) 0%, transparent 50%),
+        radial-gradient(circle at 80% 80%, rgba(15, 23, 42, 0.03) 0%, transparent 50%);
+    font-family: var(--font-sans) !important;
+}
+[data-testid="stHeader"] { display: none !important; }
+[data-testid="stSidebar"] { display: none; }
+
+/* ===== SHARED PHONE FRAME ===== */
+[data-testid="stAppViewContainer"] [data-testid="stMain"] .block-container,
+[data-testid="stAppViewContainer"] [data-testid="stMainBlockContainer"] {
+    max-width: 390px !important;
+    width: calc(100% - 32px) !important;
+    height: min(900px, calc(100dvh - 32px)) !important;
+    min-height: min(900px, calc(100dvh - 32px)) !important;
+    background-color: var(--color-surface) !important;
+    margin: 16px auto !important;
+    box-sizing: border-box !important;
+    padding: 0 !important;
+    overflow: hidden !important;
+    border: 7px solid #20232E !important;
+    box-shadow: 0 0 0 1px #3A3E4B, 0 16px 40px rgba(15, 23, 42, 0.16) !important;
+    border-radius: 36px !important;
+    position: relative;
+    display: flex !important;
+    flex-direction: column !important;
+    font-family: var(--font-sans) !important;
+}
+
+/* ===== SUBTLE CAMERA ISLAND ===== */
+[data-testid="stAppViewContainer"] [data-testid="stMain"] .block-container::before,
+[data-testid="stAppViewContainer"] [data-testid="stMainBlockContainer"]::before {
+    content: "";
+    position: absolute;
+    top: 7px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 104px;
+    height: 18px;
+    background: #11141B;
+    border-radius: 999px;
+    z-index: 10;
+}
+[data-testid="stAppViewContainer"] [data-testid="stMain"] .block-container::after,
+[data-testid="stAppViewContainer"] [data-testid="stMainBlockContainer"]::after {
+    content: "";
+    position: absolute;
+    top: 13px;
+    left: 50%;
+    transform: translateX(-50%) translateX(-26px);
+    width: 6px;
+    height: 6px;
+    background: #080A10;
+    border-radius: 50%;
+    z-index: 11;
+    box-shadow: 46px 0 0 #080A10;
+}
+
+/* Keep the content and navigation inside the same phone frame. */
+[data-testid="stAppViewContainer"] [data-testid="stMain"] .block-container > div:first-child {
+    flex: 1 1 0% !important;
+    overflow-y: auto !important;
+    overflow-x: hidden !important;
+    padding: 34px var(--space-4) calc(88px + var(--safe-bottom)) !important;
+    min-height: 0 !important;
+    width: 100% !important;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-border) transparent;
+}
+[data-testid="stAppViewContainer"] [data-testid="stMain"] .block-container > div:first-child::-webkit-scrollbar {
+    width: 4px;
+}
+[data-testid="stAppViewContainer"] [data-testid="stMain"] .block-container > div:first-child::-webkit-scrollbar-track {
     background: transparent;
 }
-[data-testid="stSidebar"] {
-    display: none;
+[data-testid="stAppViewContainer"] [data-testid="stMain"] .block-container > div:first-child::-webkit-scrollbar-thumb {
+    background: var(--color-border);
+    border-radius: 2px;
 }
 
-/* Khung Mobile App 440px: bao trọn chiều cao khi cuộn và khóa tràn ngang */
-[data-testid="stMain"] .block-container,
-[data-testid="stMainBlockContainer"] {
-    max-width: 440px !important;
+/* Ensure the vertical block inside content area can scroll */
+[data-testid="stMain"] .block-container > div:first-child > [data-testid="stVerticalBlock"] {
+    min-height: 0 !important;
     width: 100% !important;
-    height: auto !important;
-    min-height: 100vh !important;
-    background-color: #FFFFFF !important;
-    padding: 1.1rem 1rem calc(5.4rem + env(safe-area-inset-bottom)) !important;
-    margin: 0 auto !important;
-    box-sizing: border-box !important;
-    overflow-x: hidden !important;
-    box-shadow: 0 0 36px rgba(15, 23, 42, 0.06) !important;
-}
-[data-testid="stMain"] .block-container * {
-    box-sizing: border-box !important;
 }
 
-/* Cho phép các cột và phần tử con co gọn vừa khít khung 440px */
+[data-testid="stMain"] .block-container * { box-sizing: border-box !important; }
+
+/* Layout helpers - tighter spacing for mobile */
 [data-testid="stMain"] [data-testid="stHorizontalBlock"] {
-    gap: 0.42rem !important;
+    gap: var(--space-2) !important;
     width: 100% !important;
     max-width: 100% !important;
 }
 [data-testid="stMain"] [data-testid="stColumn"] {
     min-width: 0 !important;
+    padding: 0 !important;
 }
 [data-testid="stMain"] [data-testid="stElementContainer"],
 [data-testid="stMain"] [data-testid="stButton"] {
@@ -80,124 +249,338 @@ _STUDENT_MOBILE_CSS = """
     max-width: 100% !important;
 }
 
-/* Nút hành động chính xanh lá mạ #8CE600 */
+/* Reduce default streamlit vertical gaps - 8dp rhythm */
+[data-testid="stMain"] [data-testid="stVerticalBlock"] > [data-testid="stVerticalBlockBorderWrapper"] {
+    gap: var(--space-2) !important;
+}
+[data-testid="stMain"] .stMarkdown { margin-bottom: var(--space-1) !important; }
+[data-testid="stMain"] .stTextInput { margin-bottom: var(--space-2) !important; }
+[data-testid="stMain"] .stSelectbox { margin-bottom: var(--space-2) !important; }
+[data-testid="stMain"] .stSlider { margin-bottom: var(--space-3) !important; }
+[data-testid="stMain"] .stCheckbox { margin-bottom: var(--space-1) !important; }
+[data-testid="stMain"] .stRadio { margin-bottom: var(--space-2) !important; }
+[data-testid="stMain"] .stExpander { margin-bottom: var(--space-2) !important; }
+
+/* Typography - Apply design tokens */
+[data-testid="stMain"] h1 {
+    font-size: var(--text-3xl) !important;
+    font-weight: var(--font-extrabold) !important;
+    line-height: var(--leading-tight) !important;
+    color: var(--color-foreground) !important;
+    letter-spacing: -0.02em !important;
+}
+[data-testid="stMain"] h2 {
+    font-size: var(--text-2xl) !important;
+    font-weight: var(--font-bold) !important;
+    line-height: var(--leading-snug) !important;
+    color: var(--color-foreground) !important;
+}
+[data-testid="stMain"] h3 {
+    font-size: var(--text-xl) !important;
+    font-weight: var(--font-semibold) !important;
+    line-height: var(--leading-snug) !important;
+    color: var(--color-foreground) !important;
+}
+[data-testid="stMain"] p,
+[data-testid="stMain"] label,
+[data-testid="stMain"] span,
+[data-testid="stMain"] div[data-testid="stMarkdownContainer"] p {
+    font-size: var(--text-base) !important;
+    line-height: var(--leading-normal) !important;
+    color: var(--color-foreground) !important;
+}
+[data-testid="stMain"] .stCaption,
+[data-testid="stMain"] [data-testid="stCaptionContainer"] {
+    font-size: var(--text-sm) !important;
+    color: var(--color-foreground-muted) !important;
+    line-height: var(--leading-normal) !important;
+}
+
+/* ===== BOTTOM NAVIGATION (fixed to bottom of phone frame) =====
+   - position:absolute + bottom:0 inside phone frame (flex column parent)
+   - flex-shrink:0 prevents collapsing
+   - z-index:1000 stays above content
+   - 44pt minimum touch targets */
+.st-key-student_bottom_nav {
+    position: absolute !important;
+    bottom: 6px !important;
+    left: 6px !important;
+    right: 6px !important;
+    width: auto !important;
+    max-width: none !important;
+    margin: 0 auto !important;
+    padding: var(--space-2) var(--space-3) calc(var(--space-2) + var(--safe-bottom)) !important;
+    background: var(--color-surface) !important;
+    border-top: 1px solid var(--color-border) !important;
+    border-radius: 0 0 30px 30px !important;
+    box-shadow: 0 -8px 20px rgba(15, 23, 42, 0.06) !important;
+    z-index: var(--z-sticky) !important;
+    display: flex !important;
+    flex-shrink: 0 !important;
+}
+
+@media (max-width: 480px) {
+    [data-testid="stAppViewContainer"] [data-testid="stMain"] .block-container,
+    [data-testid="stAppViewContainer"] [data-testid="stMainBlockContainer"] {
+        width: 100% !important;
+        height: 100dvh !important;
+        min-height: 100dvh !important;
+        margin: 0 !important;
+        border: 0 !important;
+        border-radius: 0 !important;
+        box-shadow: none !important;
+    }
+    [data-testid="stAppViewContainer"] [data-testid="stMain"] .block-container::before,
+    [data-testid="stAppViewContainer"] [data-testid="stMain"] .block-container::after,
+    [data-testid="stAppViewContainer"] [data-testid="stMainBlockContainer"]::before,
+    [data-testid="stAppViewContainer"] [data-testid="stMainBlockContainer"]::after {
+        display: none;
+    }
+    [data-testid="stAppViewContainer"] [data-testid="stMain"] .block-container > div:first-child {
+        padding-top: calc(var(--space-4) + var(--safe-top)) !important;
+    }
+    .st-key-student_bottom_nav {
+        bottom: 0 !important;
+        left: 0 !important;
+        right: 0 !important;
+        border-radius: 0 !important;
+        padding-bottom: calc(var(--space-2) + var(--safe-bottom)) !important;
+    }
+}
+
+/* Bottom nav button grid - equal width, proper touch targets */
+.st-key-student_bottom_nav [data-testid="stHorizontalBlock"] {
+    width: 100% !important;
+    gap: var(--space-1) !important;
+}
+.st-key-student_bottom_nav [data-testid="stColumn"] {
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    padding: 0 var(--space-1) !important;
+}
+div[class*="st-key-mob_nav_"] div[data-testid="stButton"] button {
+    border-radius: var(--radius-pill) !important;
+    padding: var(--space-2) var(--space-3) !important;
+    min-height: var(--touch-target-comfy) !important; /* 48px minimum */
+    box-shadow: none !important;
+    width: 100% !important;
+    justify-content: center !important;
+    transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast) !important;
+}
+div[class*="st-key-mob_nav_"] div[data-testid="stButton"] button:focus-visible {
+    outline: 2px solid var(--color-primary) !important;
+    outline-offset: 2px !important;
+}
+div[class*="st-key-mob_nav_"] div[data-testid="stButton"] button p {
+    font-size: var(--text-xs) !important;
+    font-weight: var(--font-bold) !important;
+    line-height: var(--leading-tight) !important;
+    white-space: pre-line !important;
+    margin: 0 !important;
+}
+
+/* Active state indicator for bottom nav */
+div[class*="st-key-mob_nav_"] div[data-testid="stButton"] button[kind="primary"] {
+    background-color: var(--color-primary) !important;
+    color: var(--color-on-primary) !important;
+    box-shadow: 0 4px 12px rgba(140, 230, 0, 0.28) !important;
+}
+div[class*="st-key-mob_nav_"] div[data-testid="stButton"] button[kind="primary"]:active {
+    transform: scale(0.98) !important;
+}
+div[class*="st-key-mob_nav_"] div[data-testid="stButton"] button[kind="secondary"] {
+    background-color: transparent !important;
+    color: var(--color-foreground-muted) !important;
+    border: none !important;
+}
+div[class*="st-key-mob_nav_"] div[data-testid="stButton"] button[kind="secondary"]:hover {
+    background-color: var(--color-background-subtle) !important;
+    color: var(--color-foreground) !important;
+}
+div[class*="st-key-mob_nav_"] div[data-testid="stButton"] button[kind="secondary"]:active {
+    background-color: var(--color-border) !important;
+    transform: scale(0.98) !important;
+}
+
+/* ===== BUTTON STYLES ===== */
+/* Primary - Brand Green */
 button[data-testid="stBaseButton-primary"],
 button[data-testid="stBaseButton-primaryFormSubmit"],
 div[data-testid="stButton"] button[kind="primary"],
 div[data-testid="stFormSubmitButton"] button[kind="primary"] {
-    background-color: #8CE600 !important;
-    color: #0F172A !important;
+    background-color: var(--color-primary) !important;
+    color: var(--color-on-primary) !important;
     border: none !important;
-    border-radius: 999px !important;
-    font-weight: 800 !important;
-    font-size: 0.9rem !important;
-    min-height: 2.7rem !important;
+    border-radius: var(--radius-pill) !important;
+    font-weight: var(--font-extrabold) !important;
+    font-size: var(--text-base) !important;
+    min-height: var(--touch-target-comfy) !important; /* 48px */
     max-width: 100% !important;
     box-shadow: 0 4px 12px rgba(140, 230, 0, 0.24) !important;
+    transition: background-color var(--transition-fast), box-shadow var(--transition-fast), transform var(--transition-fast) !important;
 }
 button[data-testid="stBaseButton-primary"]:hover,
 button[data-testid="stBaseButton-primaryFormSubmit"]:hover,
 div[data-testid="stButton"] button[kind="primary"]:hover,
 div[data-testid="stFormSubmitButton"] button[kind="primary"]:hover {
-    background-color: #7ED100 !important;
-    color: #0F172A !important;
+    background-color: var(--color-primary-hover) !important;
+    box-shadow: 0 6px 16px rgba(140, 230, 0, 0.32) !important;
+}
+button[data-testid="stBaseButton-primary"]:active,
+div[data-testid="stButton"] button[kind="primary"]:active {
+    transform: scale(0.98) !important;
+    box-shadow: 0 2px 8px rgba(140, 230, 0, 0.2) !important;
+}
+button[data-testid="stBaseButton-primary"]:focus-visible,
+div[data-testid="stButton"] button[kind="primary"]:focus-visible {
+    outline: 2px solid var(--color-primary) !important;
+    outline-offset: 2px !important;
 }
 
-/* Nút phụ mặc định */
+/* Secondary - Outline */
 button[data-testid="stBaseButton-secondary"],
 button[data-testid="stBaseButton-secondaryFormSubmit"],
 div[data-testid="stButton"] button[kind="secondary"],
 div[data-testid="stFormSubmitButton"] button[kind="secondary"] {
-    background-color: #FFFFFF !important;
-    color: #0F172A !important;
-    border: 1px solid #E2E8F0 !important;
-    border-radius: 999px !important;
-    font-weight: 700 !important;
-    font-size: 0.82rem !important;
-    min-height: 2.4rem !important;
+    background-color: var(--color-surface) !important;
+    color: var(--color-foreground) !important;
+    border: 1px solid var(--color-border) !important;
+    border-radius: var(--radius-pill) !important;
+    font-weight: var(--font-semibold) !important;
+    font-size: var(--text-sm) !important;
+    min-height: var(--touch-target-min) !important; /* 44px */
     max-width: 100% !important;
+    transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast) !important;
 }
 button[data-testid="stBaseButton-secondary"]:hover,
 div[data-testid="stButton"] button[kind="secondary"]:hover {
-    border-color: #8CE600 !important;
-    background-color: #F7FEE7 !important;
+    border-color: var(--color-primary) !important;
+    background-color: var(--color-primary-soft) !important;
+    color: var(--color-primary-strong) !important;
+}
+button[data-testid="stBaseButton-secondary"]:active,
+div[data-testid="stButton"] button[kind="secondary"]:active {
+    background-color: var(--color-border) !important;
+    transform: scale(0.98) !important;
+}
+button[data-testid="stBaseButton-secondary"]:focus-visible,
+div[data-testid="stButton"] button[kind="secondary"]:focus-visible {
+    outline: 2px solid var(--color-primary) !important;
+    outline-offset: 2px !important;
 }
 
-/* Giữ điều hướng trong tầm tay khi cuộn danh sách trạm. */
-.st-key-student_bottom_nav {
-    position: fixed !important;
-    z-index: 25;
-    left: 50%;
-    bottom: 0;
-    transform: translateX(-50%);
-    width: min(100%, 440px) !important;
-    padding: 0.5rem 1rem calc(0.5rem + env(safe-area-inset-bottom));
-    background: #FFFFFF;
-    border-top: 1px solid #E2E8F0;
-    box-shadow: 0 -4px 18px rgba(15, 23, 42, 0.06);
+/* Text Inputs */
+div[data-testid="stTextInput"] input,
+div[data-testid="stTextArea"] textarea,
+div[data-testid="stSelectbox"] [data-baseweb="select"] > div {
+    border-radius: var(--radius-md) !important;
+    border: 1px solid var(--color-border) !important;
+    background-color: var(--color-background) !important;
+    color: var(--color-foreground) !important;
+    font-size: var(--text-base) !important;
+    font-family: var(--font-sans) !important;
+    min-height: var(--touch-target-min) !important;
+    padding: var(--space-2) var(--space-3) !important;
+    transition: border-color var(--transition-fast), box-shadow var(--transition-fast) !important;
 }
-div[class*="st-key-mob_nav_"] div[data-testid="stButton"] button {
-    border-radius: 14px !important;
-    padding: 6px 2px !important;
-    min-height: 3.25rem !important;
-    box-shadow: none !important;
+div[data-testid="stTextInput"] input:focus,
+div[data-testid="stTextArea"] textarea:focus,
+div[data-testid="stSelectbox"] [data-baseweb="select"] > div:focus-within {
+    border-color: var(--color-primary) !important;
+    box-shadow: 0 0 0 3px var(--color-primary-soft) !important;
+    outline: none !important;
 }
-div[class*="st-key-mob_nav_"] div[data-testid="stButton"] button p {
-    font-size: 0.72rem !important;
-    font-weight: 800 !important;
-    line-height: 1.25 !important;
-    white-space: pre-line !important;
-    margin: 0 !important;
+div[data-testid="stTextInput"] input::placeholder {
+    color: var(--color-foreground-subtle) !important;
 }
 
-div[data-testid="stTextInput"] input {
-    border-radius: 14px !important;
-    border: 1px solid #E2E8F0 !important;
-    background-color: #F8FAFC !important;
-}
-
+/* ===== PROFILE CARD ===== */
 .emob-profile-hero {
-    background: linear-gradient(135deg, #0F172A 0%, #1E293B 100%);
-    border-radius: 22px;
-    padding: 20px;
+    background: linear-gradient(135deg, var(--color-foreground) 0%, #1E293B 100%);
+    border-radius: var(--radius-xl) !important;
+    padding: var(--space-5) !important;
     color: #FFFFFF;
-    margin-bottom: 14px;
+    margin-bottom: var(--space-4) !important;
+    box-shadow: var(--shadow-md) !important;
 }
 .emob-avatar {
-    width: 52px;
-    height: 52px;
-    border-radius: 999px;
-    background: #8CE600;
-    color: #0F172A;
-    font-size: 1.25rem;
-    font-weight: 900;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    margin-bottom: 10px;
+    width: 56px; height: 56px; border-radius: var(--radius-pill);
+    background: var(--color-primary); color: var(--color-on-primary);
+    font-size: 1.375rem; font-weight: var(--font-black);
+    display: inline-flex; align-items: center; justify-content: center;
+    margin-bottom: var(--space-3);
+    box-shadow: var(--shadow-sm);
 }
 .emob-stat-grid {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 8px;
-    margin-bottom: 14px;
+    display: grid; grid-template-columns: repeat(3, 1fr);
+    gap: var(--space-2); margin-bottom: var(--space-4);
 }
 .emob-stat-box {
-    background: #F8FAFC;
-    border: 1px solid #E2E8F0;
-    border-radius: 16px;
-    padding: 12px 8px;
-    text-align: center;
+    background: var(--color-background); border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg); padding: var(--space-3) var(--space-2); text-align: center;
 }
-.emob-stat-num {
-    font-size: 1.3rem;
-    font-weight: 800;
-    color: #0F172A;
+.emob-stat-num { font-size: var(--text-xl); font-weight: var(--font-extrabold); color: var(--color-foreground); line-height: var(--leading-tight); }
+.emob-stat-lbl { font-size: var(--text-xs); color: var(--color-foreground-muted); font-weight: var(--font-semibold); text-transform: uppercase; letter-spacing: 0.02em; }
+
+/* ===== CARD COMPONENTS ===== */
+.emob-card {
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    padding: var(--space-4);
+    box-shadow: var(--shadow-sm);
+    transition: box-shadow var(--transition-base), border-color var(--transition-base);
 }
-.emob-stat-lbl {
-    font-size: 0.72rem;
-    color: #64748B;
-    font-weight: 600;
+.emob-card:hover {
+    box-shadow: var(--shadow-md);
+    border-color: var(--color-border-strong);
+}
+.emob-card-elevated {
+    box-shadow: var(--shadow-lg);
+    border: none;
+}
+
+/* ===== BADGE / STATUS COMPONENTS ===== */
+.emob-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: var(--space-1) var(--space-2);
+    border-radius: var(--radius-pill);
+    font-size: var(--text-xs);
+    font-weight: var(--font-bold);
+    line-height: var(--leading-tight);
+    white-space: nowrap;
+}
+.emob-badge-success { background: var(--color-success-soft); color: var(--color-success); }
+.emob-badge-warning { background: var(--color-warning-soft); color: var(--color-warning); }
+.emob-badge-error { background: var(--color-error-soft); color: var(--color-error); }
+.emob-badge-neutral { background: var(--color-background-subtle); color: var(--color-foreground-muted); }
+.emob-badge-primary { background: var(--color-primary-soft); color: var(--color-primary-strong); }
+
+/* ===== FOCUS VISIBLE GLOBAL ===== */
+*:focus-visible {
+    outline: 2px solid var(--color-primary) !important;
+    outline-offset: 2px !important;
+}
+
+/* ===== REDUCED MOTION ===== */
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
+}
+
+/* ===== HIGH CONTRAST MODE ===== */
+@media (prefers-contrast: high) {
+    :root {
+        --color-border: #000;
+        --color-foreground-muted: #333;
+    }
 }
 </style>
 """
@@ -236,7 +619,7 @@ def _render_student_profile(state: dict, current_user: dict) -> None:
                 </span>
             </div>
         </div>
-        <div class="emob-stat-grid">
+        <div class="emob-stat-grid" style="margin-top:4px;">
             <div class="emob-stat-box">
                 <div class="emob-stat-num">{len(my_trips)}</div>
                 <div class="emob-stat-lbl">Chuyến đi</div>
@@ -254,7 +637,6 @@ def _render_student_profile(state: dict, current_user: dict) -> None:
         unsafe_allow_html=True,
     )
 
-    st.write("")
     if st.button("🚪 Đăng xuất", type="primary", key="prof_signout", **_FULL):
         sign_out()
         st.session_state.pop("student_nav_tab", None)
@@ -266,11 +648,7 @@ def _render_student_profile(state: dict, current_user: dict) -> None:
 # ===========================================================================
 def _svg_mask(selector: str, svg: str) -> str:
     uri = "data:image/svg+xml;utf8," + quote(svg)
-    return (
-        f"{selector}{{"
-        f"-webkit-mask-image:url('{uri}');mask-image:url('{uri}');"
-        "}"
-    )
+    return f"{selector}{{-webkit-mask-image:url('{uri}');mask-image:url('{uri}');}}"
 
 
 _SIDEBAR_SVGS = {
@@ -787,7 +1165,7 @@ if role == ROLE_OPERATOR:
                 unsafe_allow_html=True,
             )
             with out_col:
-                if st.button("\u200B", key="operator_sign_out", help="Đăng xuất"):
+                if st.button("​", key="operator_sign_out", help="Đăng xuất"):
                     clear_simulation_view()
                     sign_out()
                     st.rerun()

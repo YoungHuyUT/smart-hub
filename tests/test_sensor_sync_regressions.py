@@ -37,7 +37,7 @@ def refresh_gbfs(*vehicles):
         if battery is not None:
             metrics["battery_level"] = battery
         events.extend(readings(hub, source_id, "vehicle", metrics))
-    with patch("modules.sensors.gbfs.read_feed", return_value=("fixture", events)):
+    with patch("modules.sensors.gbfs.read_feed", return_value=("fixture", events, {})):
         return sensors.collect_live(gbfs_url="https://feeds.example.invalid/gbfs.json")
 
 
@@ -164,23 +164,37 @@ class SensorSyncRegressions(SQLiteTestCase):
             self.assertEqual(get_state()["charging_schedules"][0]["progress"], 10)
             self.assertEqual(charging.interrupt_charging_session(get_state(), schedule_id)["status"], "INTERRUPTED")
 
-    def test_what_if_suggestion_stays_at_its_hub_and_waits_for_operator_action(self):
+    def test_what_if_schedule_recommendation_prefills_a_draft_and_requires_confirmation(self):
         from streamlit.testing.v1 import AppTest
 
-        deadline = (datetime.now().astimezone() + timedelta(hours=4)).isoformat()
-        charging.receive_shared_vehicle_charging_need(get_state(), "EV-001", 12, deadline)
         app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30).run()
         app.button(key="quick_demo_op").click().run()
         app.session_state["sub04_whatif_recommendation"] = {
-            "action": "Gợi ý dành cho HUB-02", "reason": "fixture", "hub_id": "HUB-02", "page": "charging",
+            "action": "Gợi ý dành cho HUB-01", "reason": "fixture", "hub_id": "HUB-01",
+            "page": "charging", "vehicle_ids": ["EV-001"],
         }
-        app.session_state["sub04_selected_hub"] = "HUB-02"
+        app.session_state["sub04_selected_hub"] = "HUB-01"
         app.button(key="operator_nav_button_schedule").click().run()
-        self.assertTrue(any("Gợi ý dành cho HUB-02" in row.value for row in app.info))
-        app.selectbox(key="sub04_selected_hub").set_value("HUB-01").run()
-        self.assertFalse(app.exception)
-        self.assertFalse(any("Gợi ý dành cho HUB-02" in row.value for row in app.info))
+        self.assertTrue(any("Gợi ý dành cho HUB-01" in row.value for row in app.info))
+        selected_resource = app.selectbox(key="sub04_whatif_schedule_selection_HUB-01").value
+        self.assertEqual(selected_resource, "vehicle:EV-001")
+        self.assertIsNotNone(app.date_input(key="sub04_whatif_schedule_day_vehicle_EV-001"))
+        self.assertIsNotNone(app.date_input(key="sub04_whatif_schedule_end_day_vehicle_EV-001"))
+        self.assertIsNotNone(app.time_input(key="sub04_whatif_schedule_start_vehicle_EV-001"))
+        self.assertIsNotNone(app.time_input(key="sub04_whatif_schedule_end_vehicle_EV-001"))
+        self.assertIsNotNone(app.selectbox(key="sub04_whatif_schedule_point_vehicle_EV-001"))
         self.assertFalse(get_state()["charging_schedules"])
-        app.button(key="sub04_plan_queue").click().run()
+
+        app.button(key="sub04_whatif_schedule_create").click().run()
         self.assertFalse(app.exception)
-        self.assertEqual([(s["hub_id"], s["status"]) for s in get_state()["charging_schedules"]], [("HUB-01", "PROPOSED")])
+        self.assertEqual(get_state()["shared_charging_requests"][0]["vehicle_id"], "EV-001")
+        schedule = get_state()["charging_schedules"][0]
+        self.assertEqual(schedule["status"], "PROPOSED")
+        self.assertFalse(schedule.get("confirmed_at"))
+
+        app.button(key=f"sub04_confirm_{schedule['schedule_id']}").click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(get_state()["charging_schedules"][0]["status"], "CONFIRMED")
+
+        app.selectbox(key="sub04_selected_hub").set_value("HUB-02").run()
+        self.assertFalse(any("Gợi ý dành cho HUB-01" in row.value for row in app.info))

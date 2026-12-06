@@ -10,8 +10,7 @@ from uuid import uuid4
 import streamlit as st
 
 from modules.sub04 import service
-from shared.enums import ROLE_OPERATOR
-from shared.labels import charging_point_label
+from shared.constants import ROLE_OPERATOR, charging_point_label
 
 _FULL = (
     {"width": "stretch"}
@@ -839,6 +838,192 @@ def _confirmed_appointments(state, schedules):
                 _run_action(service.cancel_charging_schedule, state, row["request_id"])
 
 
+def _whatif_schedule_draft_form(state, hub_id, candidate_rows):
+    recommendation = st.session_state.get("sub04_whatif_recommendation")
+    if not recommendation or recommendation.get("page") != "charging" or recommendation.get("hub_id") != hub_id:
+        return
+
+    recommended_vehicle_ids = list(dict.fromkeys(recommendation.get("vehicle_ids", [])))
+    recommended_vehicle_id_set = set(recommended_vehicle_ids)
+    schedules_by_request = {
+        schedule.get("request_id"): schedule
+        for schedule in state.get("charging_schedules", [])
+    }
+    request_options = {}
+    for request, schedule, preview, _ in candidate_rows:
+        if schedule is None and (
+            preview is not None or request.get("vehicle_id") in recommended_vehicle_id_set
+        ):
+            request_options[request["request_id"]] = (request, preview)
+
+    pending_shared_by_vehicle = {
+        request.get("vehicle_id"): request
+        for request in state.get("shared_charging_requests", [])
+        if request.get("status") == "PENDING" and request.get("hub_id") == hub_id
+    }
+    for vehicle_id in recommended_vehicle_ids:
+        request = pending_shared_by_vehicle.get(vehicle_id)
+        if request and request["request_id"] not in schedules_by_request:
+            request_options.setdefault(request["request_id"], (request, None))
+
+    vehicles_by_id = {vehicle["vehicle_id"]: vehicle for vehicle in state.get("vehicles", [])}
+    existing_shared_vehicle_ids = {
+        request.get("vehicle_id")
+        for request in state.get("shared_charging_requests", [])
+        if request.get("status") in ("PENDING", "CONFIRMED")
+    }
+    vehicle_options = {
+        vehicle_id: vehicles_by_id[vehicle_id]
+        for vehicle_id in recommended_vehicle_ids
+        if vehicle_id in vehicles_by_id
+        and vehicle_id not in existing_shared_vehicle_ids
+        and vehicles_by_id[vehicle_id].get("hub_id") == hub_id
+        and vehicles_by_id[vehicle_id].get("status") in ("AVAILABLE", "CHARGING")
+        and not vehicles_by_id[vehicle_id].get("incident_blocked")
+    }
+
+    option_values = [
+        *(f"request:{request_id}" for request_id in request_options),
+        *(f"vehicle:{vehicle_id}" for vehicle_id in vehicle_options),
+    ]
+    with st.container(border=True, key="s4_panel_whatif_schedule"):
+        st.markdown(
+            '<div class="s4-sec-title">Tạo đề xuất từ What-if</div>',
+            unsafe_allow_html=True,
+        )
+        st.caption(
+            f"{recommendation.get('action', '')} "
+            "Các thông số được điền từ yêu cầu và tình trạng trụ hiện tại; "
+            "hãy chỉnh nếu cần rồi tạo đề xuất. Lịch chỉ được xác nhận khi bấm "
+            "“Xác nhận” trong danh sách bên dưới."
+        )
+        if not option_values:
+            st.info("Không có yêu cầu sạc khả thi đang chờ tại Hub này. Chưa tạo lịch nào.")
+            return
+
+        selection_key = f"sub04_whatif_schedule_selection_{hub_id}"
+        if st.session_state.get(selection_key) not in option_values:
+            st.session_state[selection_key] = option_values[0]
+
+        def _option_label(value):
+            kind, resource_id = value.split(":", 1)
+            if kind == "request":
+                request = request_options[resource_id][0]
+                vehicle_id = request.get("vehicle_id") or request.get("license_plate") or "Xe cá nhân"
+                return f"{vehicle_id} · {resource_id}"
+            vehicle = vehicle_options[resource_id]
+            return f"{resource_id} · pin hiện tại {vehicle.get('battery_level', '-')}%"
+
+        selection = st.selectbox(
+            "Yêu cầu / xe cần xếp lịch",
+            option_values,
+            format_func=_option_label,
+            key=selection_key,
+        )
+        kind, resource_id = selection.split(":", 1)
+        request = request_options[resource_id][0] if kind == "request" else None
+        vehicle = vehicle_options[resource_id] if kind == "vehicle" else None
+        preview = request_options[resource_id][1] if request else None
+        now = datetime.now().astimezone()
+        start_default = (
+            datetime.fromisoformat(preview["start_time"]).astimezone()
+            if preview
+            else (now + timedelta(minutes=5)).replace(second=0, microsecond=0)
+        )
+        end_default = (
+            datetime.fromisoformat(preview["end_time"]).astimezone()
+            if preview
+            else start_default + timedelta(minutes=90)
+        )
+        scope_key = f"{kind}_{resource_id}"
+        c_start_day, c_start, c_end_day, c_end = st.columns(4)
+        day = c_start_day.date_input(
+            "Ngày bắt đầu",
+            value=start_default.date(),
+            key=f"sub04_whatif_schedule_day_{scope_key}",
+        )
+        end_day = c_end_day.date_input(
+            "Ngày kết thúc",
+            value=end_default.date(),
+            key=f"sub04_whatif_schedule_end_day_{scope_key}",
+        )
+        start_time = c_start.time_input(
+            "Bắt đầu",
+            value=start_default.time().replace(second=0, microsecond=0),
+            key=f"sub04_whatif_schedule_start_{scope_key}",
+        )
+        end_time = c_end.time_input(
+            "Kết thúc",
+            value=end_default.time().replace(second=0, microsecond=0),
+            key=f"sub04_whatif_schedule_end_{scope_key}",
+        )
+        tzinfo = start_default.tzinfo
+        start = datetime.combine(day, start_time, tzinfo=tzinfo)
+        end = datetime.combine(end_day, end_time, tzinfo=tzinfo)
+        point_ids = (
+            service.get_reference_point_ids(state, hub_id, start, end)
+            if end > start
+            else []
+        )
+
+        point_id = None
+        if point_ids:
+            point_key = f"sub04_whatif_schedule_point_{scope_key}"
+            if st.session_state.get(point_key) not in point_ids:
+                preferred = preview.get("charging_point_id") if preview else None
+                st.session_state[point_key] = preferred if preferred in point_ids else point_ids[0]
+            point_id = st.selectbox(
+                "Trụ sạc",
+                point_ids,
+                index=point_ids.index(st.session_state[point_key]),
+                format_func=charging_point_label,
+                key=point_key,
+            )
+        elif end <= start:
+            st.warning("Giờ kết thúc phải sau giờ bắt đầu.")
+        else:
+            st.warning("Không có trụ phù hợp trong khung giờ đã chọn.")
+
+        if st.button(
+            "Tạo đề xuất lịch sạc",
+            type="primary",
+            key="sub04_whatif_schedule_create",
+            disabled=point_id is None,
+            **_FULL,
+        ):
+            try:
+                if vehicle:
+                    request = service.receive_shared_vehicle_charging_need(
+                        state,
+                        vehicle["vehicle_id"],
+                        vehicle["battery_level"],
+                        end.isoformat(),
+                    )
+                elif request and request.get("vehicle_id"):
+                    request = service.receive_shared_vehicle_charging_need(
+                        state,
+                        request["vehicle_id"],
+                        request["current_battery"],
+                        end.isoformat(),
+                    )
+                proposal = service.propose_charging_schedule(
+                    state,
+                    request["request_id"],
+                    start.isoformat(),
+                    end.isoformat(),
+                    point_id,
+                )
+            except ValueError as error:
+                st.error(str(error))
+            else:
+                st.session_state.pop("sub04_whatif_recommendation", None)
+                st.session_state["sub04_focused_schedule"] = proposal["schedule_id"]
+                st.session_state["sub04_notice"] = (
+                    f"Đã tạo đề xuất {proposal['schedule_id']}; lịch chưa được xác nhận."
+                )
+                st.rerun()
+
+
 def _scheduling(state, hub_id):
     data = service.get_charging_resources(state, hub_id)
     ranked, incomplete = service.prioritize_charging_requests(state, hub_id)
@@ -906,6 +1091,7 @@ def _scheduling(state, hub_id):
 
     _confirmed_appointments(state, schedules)
     _review_plan(state, hub_id, ranked)
+    _whatif_schedule_draft_form(state, hub_id, candidate_rows)
 
     with st.container(border=True, key="s4_panel_schedule"):
         st.markdown('<div class="s4-sec-title" style="margin-bottom:8px">Chi tiết đề xuất phân bổ theo thứ tự ưu tiên</div>', unsafe_allow_html=True)

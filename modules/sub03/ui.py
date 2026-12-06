@@ -8,14 +8,14 @@ import inspect
 import streamlit as st
 
 from modules.sub03 import service as sub03_service
-from shared.enums import (
+from shared.constants import (
     CHARGING_REQUEST_CONFIRMED,
     CHARGING_REQUEST_PENDING,
     PARKING_AVAILABLE,
     PARKING_IN_USE,
     PARKING_RESERVED,
+    charging_point_label,
 )
-from shared.labels import charging_point_label
 
 _FULL = (
     {"width": "stretch"}

@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from secrets import randbelow
 from typing import Any
 
-from shared.enums import (
+from shared.constants import (
     RESERVATION_CANCELLED,
     RESERVATION_CONSUMED,
     RESERVATION_EXPIRED,

@@ -206,14 +206,14 @@ HUB_SEEDS = [
     ("HUB-05", "Trạm KTX Khu B", "Khu dịch vụ trung tâm", 20),
 ]
 
-# Fixed demo parking inventory: each Hub has 7–13 free spaces, with the
+# Fixed demo parking inventory: each Hub has 9–14 free spaces, with the
 # remaining bays assigned to reserved, occupied, or unavailable states.
 HUB_PARKING_PROFILES = {
     "HUB-01": {"AVAILABLE": 10, "RESERVED": 2, "IN_USE": 3, "UNAVAILABLE": 1},
     "HUB-02": {"AVAILABLE": 12, "RESERVED": 2, "IN_USE": 3, "UNAVAILABLE": 1},
-    "HUB-03": {"AVAILABLE": 9, "RESERVED": 3, "IN_USE": 4, "UNAVAILABLE": 1},
-    "HUB-04": {"AVAILABLE": 7, "RESERVED": 3, "IN_USE": 4, "UNAVAILABLE": 1},
-    "HUB-05": {"AVAILABLE": 13, "RESERVED": 2, "IN_USE": 4, "UNAVAILABLE": 1},
+    "HUB-03": {"AVAILABLE": 11, "RESERVED": 3, "IN_USE": 2, "UNAVAILABLE": 1},
+    "HUB-04": {"AVAILABLE": 9, "RESERVED": 3, "IN_USE": 2, "UNAVAILABLE": 1},
+    "HUB-05": {"AVAILABLE": 14, "RESERVED": 2, "IN_USE": 3, "UNAVAILABLE": 1},
 }
 
 

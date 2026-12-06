@@ -12,7 +12,7 @@ from copy import deepcopy
 from datetime import datetime, time, timedelta
 from math import isfinite
 
-from shared.enums import (
+from shared.constants import (
     CHARGING_POINT_AVAILABLE,
     CHARGING_POINT_IN_USE,
     CHARGING_POINT_RESERVED,

@@ -350,6 +350,33 @@ class FullSubmissionSuiteTests(SQLiteTestCase):
         with self.assertRaises(sub06.SimulationInputError):
             sub06.run_simulation("metro_demand_surge", {"base_demand": 6, "increase_percent": 50}, bad_snap)
 
+    def test_sub06_low_battery_recommendation_identifies_vehicle_and_scheduling_page(self) -> None:
+        snapshot = {
+            "selected_hub_id": "HUB-01",
+            "records": {
+                "vehicles": [
+                    {"vehicle_id": "EV-LOW", "hub_id": "HUB-01", "status": "AVAILABLE", "battery_level": 20},
+                ],
+                "charging_points": [
+                    {"charging_point_id": "CP-01", "hub_id": "HUB-01", "status": "AVAILABLE", "data_validity": "VALID"},
+                ],
+            },
+        }
+        battery_metrics = sub06._battery_metrics(snapshot, "HUB-01")
+        low_metric = next(metric for metric in battery_metrics if metric["id"] == "low_battery_vehicles")
+        self.assertEqual(low_metric["vehicle_ids"], ["EV-LOW"])
+
+        recommendation = sub06.generate_recommendations(
+            {
+                "snapshot": snapshot,
+                "hub_id": "HUB-01",
+                "issues": [{"code": "low_battery_risk"}],
+                "metrics": [low_metric],
+            }
+        )[0]
+        self.assertEqual(recommendation["nav_target"], "charging")
+        self.assertEqual(recommendation["vehicle_ids"], ["EV-LOW"])
+
         # TC-SUB06-004: Infeasible recommendation when no donor Hub has spare vehicles
         with self.edit_state():
             self.state["hubs"][0]["data_validity"] = "VALID"
@@ -371,8 +398,44 @@ class FullSubmissionSuiteTests(SQLiteTestCase):
         snapshot = sub06.get_network_snapshot(self.state, "HUB-01")
         result = sub06.run_simulation("metro_demand_surge", parameters, snapshot)
         self.assertEqual(sub05.get_transferable_vehicles("HUB-03")["max_transferable"], 5)
-        self.assertFalse(result["recommendations"])
+        self.assertEqual(len(result["recommendations"]), 1)
+        self.assertEqual(result["recommendations"][0]["source_hub_id"], "HUB-02")
+        self.assertNotEqual(result["recommendations"][0]["source_hub_id"], "HUB-03")
+        self.assertEqual(result["recommendations"][0]["nav_target"], "dispatch")
+        self.assertEqual(result["recommendations"][0]["target_hub_id"], "HUB-01")
+        self.assertIn("Điều chuyển", result["recommendations"][0]["action"])
         self.assertEqual(self.state, before)
+
+    def test_sub06_does_not_recommend_a_partial_vehicle_donor(self) -> None:
+        with self.edit_state():
+            for vehicle in self.state["vehicles"]:
+                if vehicle["hub_id"] == "HUB-02":
+                    vehicle["status"] = "IN_USE"
+        for index in range(3):
+            sub01.create_reservation(self.state, f"PARTIAL-{index}", "HUB-03")
+
+        snapshot = sub06.get_network_snapshot(self.state, "HUB-01")
+        result = sub06.run_simulation(
+            "metro_demand_surge",
+            {"base_demand": 6, "increase_percent": 100},
+            snapshot,
+        )
+
+        self.assertEqual(sub05.get_transferable_vehicles("HUB-03")["max_transferable"], 5)
+        self.assertEqual(result["recommendations"], [])
+        self.assertIsNotNone(result["infeasibility_reason"])
+
+    def test_seeded_parking_profiles_match_hub_capacity(self) -> None:
+        from collections import Counter
+
+        from shared.state import HUB_PARKING_PROFILES, _seed_data
+
+        state = _seed_data()
+        hubs = {hub["hub_id"]: hub for hub in state["hubs"]}
+        for hub_id, profile in HUB_PARKING_PROFILES.items():
+            spaces = [space for space in state["parking_spaces"] if space["hub_id"] == hub_id]
+            self.assertEqual(sum(profile.values()), hubs[hub_id]["parking_capacity"])
+            self.assertEqual(dict(Counter(space["status"] for space in spaces)), profile)
 
     def test_sub06_recommendations_require_enough_source_capacity(self) -> None:
         state = reset_state()

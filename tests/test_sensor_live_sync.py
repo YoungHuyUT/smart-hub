@@ -15,19 +15,34 @@ from modules.sub05.ui import _sensor_settings
 from shared import state as storage
 from tests.sqlite_fixtures import SQLiteTestCase
 
+_GBFS_STATION_MAP = {f"station-{index}": f"HUB-0{index + 1}" for index in range(5)}
+_PLUG_LOCATION_MAP = {f"loc-{index}": f"HUB-0{index % 5 + 1}" for index in range(25)}
+_GBFS_STATION_BOUNDARIES = (20, 30, 35, 38, 40)
 
-def _fake_gbfs_feed(discovery_url: str, station_map: dict[str, str] | None = None):
+
+def _fake_gbfs_feed(
+    discovery_url: str,
+    station_map: dict[str, str] | None = None,
+    poll_state: dict | None = None,
+):
     observed = datetime.now().astimezone().isoformat(timespec="seconds")
     events = []
-    # 40 vehicles -> 5% sample selects 2 vehicles across hubs.
+    # All source stations are explicitly crosswalked to local Hubs in these tests.
     for idx in range(40):
         v_id = f"dott-veh-{idx:03d}"
+        station_index = next(
+            station
+            for station, boundary in enumerate(_GBFS_STATION_BOUNDARIES)
+            if idx < boundary
+        )
+        source_station_id = f"station-{station_index}"
+        hub_id = (station_map or {}).get(source_station_id)
         v_type = "dott_bicycle" if idx % 2 == 0 else "dott_scooter"
         events.extend([
             {
                 "sensor_id": f"GBFS:dott-dubai:{v_id}",
-                "hub_id": None,
-                "source_hub_id": None,
+                "hub_id": hub_id,
+                "source_hub_id": source_station_id,
                 "source_entity_id": v_id,
                 "entity_type": "vehicle",
                 "entity_id": f"GBFS:dott-dubai:{v_id}",
@@ -40,8 +55,8 @@ def _fake_gbfs_feed(discovery_url: str, station_map: dict[str, str] | None = Non
             },
             {
                 "sensor_id": f"GBFS:dott-dubai:{v_id}",
-                "hub_id": None,
-                "source_hub_id": None,
+                "hub_id": hub_id,
+                "source_hub_id": source_station_id,
                 "source_entity_id": v_id,
                 "entity_type": "vehicle",
                 "entity_id": f"GBFS:dott-dubai:{v_id}",
@@ -54,8 +69,8 @@ def _fake_gbfs_feed(discovery_url: str, station_map: dict[str, str] | None = Non
             },
             {
                 "sensor_id": f"GBFS:dott-dubai:{v_id}",
-                "hub_id": None,
-                "source_hub_id": None,
+                "hub_id": hub_id,
+                "source_hub_id": source_station_id,
                 "source_entity_id": v_id,
                 "entity_type": "vehicle",
                 "entity_id": f"GBFS:dott-dubai:{v_id}",
@@ -68,8 +83,8 @@ def _fake_gbfs_feed(discovery_url: str, station_map: dict[str, str] | None = Non
             },
             {
                 "sensor_id": f"GBFS:dott-dubai:{v_id}",
-                "hub_id": None,
-                "source_hub_id": None,
+                "hub_id": hub_id,
+                "source_hub_id": source_station_id,
                 "source_entity_id": v_id,
                 "entity_type": "vehicle",
                 "entity_id": f"GBFS:dott-dubai:{v_id}",
@@ -81,21 +96,23 @@ def _fake_gbfs_feed(discovery_url: str, station_map: dict[str, str] | None = Non
                 "source": "GBFS:dott-dubai",
             },
         ])
-    return "dott-dubai", events
+    return "dott-dubai", events, poll_state or {}
 
 
 def _fake_plug_feed(api_key: str, location_map: dict[str, str] | None = None):
     observed = datetime.now().astimezone().isoformat(timespec="seconds")
     events = []
-    # 100 EVSEs -> 5% sample selects 5 EVSEs across hubs.
+    # All source locations are explicitly crosswalked to local Hubs in these tests.
     for idx in range(100):
         evse_id = f"evse-{idx:03d}"
+        source_location_id = f"loc-{idx // 4}"
+        hub_id = (location_map or {}).get(source_location_id)
         status = "AVAILABLE" if idx % 5 != 0 else "IN_USE"
         events.extend([
             {
                 "sensor_id": f"PLUG:{evse_id}",
-                "hub_id": None,
-                "source_hub_id": f"loc-{idx // 4}",
+                "hub_id": hub_id,
+                "source_hub_id": source_location_id,
                 "source_entity_id": evse_id,
                 "entity_type": "charging_point",
                 "entity_id": f"PLUG:loc-{idx // 4}:{evse_id}",
@@ -108,8 +125,8 @@ def _fake_plug_feed(api_key: str, location_map: dict[str, str] | None = None):
             },
             {
                 "sensor_id": f"PLUG:{evse_id}:1",
-                "hub_id": None,
-                "source_hub_id": f"loc-{idx // 4}",
+                "hub_id": hub_id,
+                "source_hub_id": source_location_id,
                 "source_entity_id": evse_id,
                 "entity_type": "charging_point",
                 "entity_id": f"PLUG:loc-{idx // 4}:{evse_id}",
@@ -133,10 +150,21 @@ class SensorLiveSyncTests(SQLiteTestCase):
             result = sensors.collect_live(
                 gbfs_url="https://gbfs.api.ridedott.com/public/v2/dubai/gbfs.json",
                 plug_api_key="plg_test_key",
+                gbfs_station_map=_GBFS_STATION_MAP,
+                plug_location_map=_PLUG_LOCATION_MAP,
             )
             self.assertGreater(result["accepted"], 0)
 
         state = storage.get_state()
+        self.assertEqual(len(state["vehicles"]), 40)
+        self.assertEqual(len(state["charging_points"]), 100)
+        self.assertEqual(
+            {
+                hub_id: sum(vehicle["hub_id"] == hub_id for vehicle in state["vehicles"])
+                for hub_id in _GBFS_STATION_MAP.values()
+            },
+            {"HUB-01": 20, "HUB-02": 10, "HUB-03": 5, "HUB-04": 3, "HUB-05": 2},
+        )
         self.assertTrue(all(v["vehicle_id"].startswith("DOTT-") for v in state["vehicles"]))
         self.assertTrue(all(cp["charging_point_id"].startswith("PLUG-") for cp in state["charging_points"]))
         self.assertTrue(all(cp["power_kw"] == 22.0 for cp in state["charging_points"]))
@@ -166,6 +194,8 @@ class SensorLiveSyncTests(SQLiteTestCase):
             sensors.collect_live(
                 gbfs_url="https://gbfs.api.ridedott.com/public/v2/dubai/gbfs.json",
                 plug_api_key="plg_test_key",
+                gbfs_station_map=_GBFS_STATION_MAP,
+                plug_location_map=_PLUG_LOCATION_MAP,
             )
         refreshed = storage.get_state()
         in_use_veh = next(v for v in refreshed["vehicles"] if v["vehicle_id"] == veh["vehicle_id"])
@@ -187,6 +217,8 @@ class SensorLiveSyncTests(SQLiteTestCase):
             sensors.collect_live(
                 gbfs_url="https://gbfs.api.ridedott.com/public/v2/dubai/gbfs.json",
                 plug_api_key="plg_test_key",
+                gbfs_station_map=_GBFS_STATION_MAP,
+                plug_location_map=_PLUG_LOCATION_MAP,
             )
         state = storage.get_state()
         avail_point = next(p for p in state["charging_points"] if p["status"] == "AVAILABLE")
@@ -209,6 +241,8 @@ class SensorLiveSyncTests(SQLiteTestCase):
             sensors.collect_live(
                 gbfs_url="https://gbfs.api.ridedott.com/public/v2/dubai/gbfs.json",
                 plug_api_key="plg_test_key",
+                gbfs_station_map=_GBFS_STATION_MAP,
+                plug_location_map=_PLUG_LOCATION_MAP,
             )
         point_after = next(
             p for p in storage.get_state()["charging_points"]

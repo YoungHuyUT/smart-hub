@@ -807,7 +807,10 @@ def _page_overview(data: dict, user: str) -> None:
         elif sync.get("last_result") == "running":
             st.info("Đang chờ các API trả dữ liệu; giao diện không bị khóa.")
         for provider, message in sync.get("last_sources", {}).items():
-            st.caption(f"{provider}: {message}")
+            if "chưa được ánh xạ" in message:
+                st.warning(f"{provider}: {message}")
+            else:
+                st.caption(f"{provider}: {message}")
         if sync.get("last_received") is not None:
             st.caption(
                 f"Lượt gần nhất: nhận {sync['last_received']} · "

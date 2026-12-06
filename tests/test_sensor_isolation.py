@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import datetime, timedelta
+from unittest.mock import patch
 
 from modules.sensors import service as sensors
 from modules.sub01 import service as discovery
@@ -27,6 +28,63 @@ def sample_event(metric, value, *, kind="vehicle", entity="sample-bike"):
 
 
 class SensorIsolationTests(SQLiteTestCase):
+    def test_unmapped_gbfs_vehicles_do_not_replace_local_hub_fleet(self):
+        observed = datetime.now().astimezone().isoformat(timespec="seconds")
+        events = []
+        for index in range(40):
+            vehicle_id = f"foreign-bike-{index:03d}"
+            for metric, value, unit in (
+                ("vehicle_status", "AVAILABLE", "state"),
+                ("battery_level", 85, "%"),
+            ):
+                events.append({
+                    "sensor_id": vehicle_id,
+                    "hub_id": None,
+                    "source_hub_id": f"foreign-station-{index % 5}",
+                    "source_entity_id": vehicle_id,
+                    "entity_type": "vehicle",
+                    "entity_id": vehicle_id,
+                    "metric": metric,
+                    "value": value,
+                    "unit": unit,
+                    "observed_at": observed,
+                    "quality": "VALID",
+                    "source": "GBFS foreign-network",
+                })
+
+        with patch(
+            "modules.sensors.gbfs.read_feed",
+            return_value=("foreign-network", events, {}),
+        ):
+            sensors.collect_live(gbfs_url="https://gbfs.example.invalid/gbfs.json")
+
+        vehicles = storage.get_state()["vehicles"]
+        self.assertEqual(len(vehicles), 50)
+        self.assertTrue(all(not vehicle.get("source_entity_id") for vehicle in vehicles))
+        current = storage.get_state()
+        self.assertFalse(current["sensor_snapshots"]["GBFS"]["entities"])
+        self.assertIn("chưa được ánh xạ", current["sensor_refresh"]["last_sources"]["GBFS"])
+
+    def test_legacy_synthetic_hub_assignments_are_excluded_from_provider_snapshots(self):
+        state = {
+            "sensor_snapshots": {
+                "GBFS": {
+                    "entities": [{
+                        "hub_id": "HUB-01",
+                        "source_entity_id": "foreign-bike",
+                        "entity_type": "vehicle",
+                        "quality": "SAMPLE_MAPPED",
+                        "metrics": {"vehicle_status": "AVAILABLE"},
+                    }],
+                },
+            },
+        }
+
+        snapshots = sensors._latest_sensor_snapshots(state)
+
+        self.assertEqual(snapshots["GBFS"]["entities"], [])
+        self.assertNotIn("hub_mapping_version", state["sensor_snapshots"]["GBFS"])
+
     def test_external_samples_leave_returned_vehicle_and_charging_supply_unchanged(self):
         reservation = discovery.create_reservation(self.state, "STU-001", "HUB-01")
         pickup = trips.pickup_vehicle(self.state, "STU-001", reservation["reservation_id"],

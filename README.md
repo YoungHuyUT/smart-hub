@@ -6,8 +6,8 @@ Hệ thống điều phối phương tiện điện cho Khu đô thị ĐHQG-HCM
 
 ## 1. Kiến trúc & Giao diện thống nhất theo Submission #2
 
-- **Giao diện Sinh viên (Mobile App Frame `440px` — Hình 49–54):**
-  - Luồng xác thực 3 màn hình (`Welcome` → `Tạo tài khoản mới` / `Đăng nhập`) với mật khẩu băm PBKDF2-SHA256.
+- **Giao diện Sinh viên (Mobile App Frame `390px` — Hình 49–54):**
+  - Mở app vào form đăng nhập (tên đăng nhập/email và mật khẩu); màn Welcome và đăng ký vẫn truy cập được. Mật khẩu được băm PBKDF2-SHA256.
   - Thanh điều hướng 4 tab ở đáy: **📍 Khám phá** (`SUB-01`), **🔖 Của tôi** (`SUB-02`), **⚡ Đỗ & Sạc** (`SUB-03`) và **👤 Hồ sơ**.
 - **Giao diện Nhân viên vận hành (Operator Desktop Console — Hình 55–65):**
   - Thanh Sidebar 7 chức năng kèm icon SVG & huy hiệu đếm sự cố đang mở: **Tổng quan mạng lưới**, **Điều chuyển xe**, **Giám sát tài nguyên sạc**, **Ưu tiên yêu cầu sạc**, **Lập lịch sạc**, **Sự cố**, **What-if Simulation**.
@@ -34,7 +34,16 @@ $env:EMOBILITY_SENSOR_OFFLINE = '1'
 
 ### Cấu hình nguồn sensor API
 
-`secrets.toml` cục bộ chứa URL GBFS mẫu và Plug Charging key; file này đã được gitignore. Có thể thay URL GBFS hoặc khai báo crosswalk ID nếu tìm được nguồn khớp thật. Nguồn GBFS/Plug Charging ở nước ngoài được dùng làm dữ liệu mẫu cho Hub Việt Nam, không đại diện cảm biến tại các địa điểm đó. GBFS chỉ có pin khi feed công bố `current_fuel_percent`.
+`secrets.toml` cục bộ chứa URL GBFS và Plug Charging key; file này đã được gitignore. Để dữ liệu ảnh hưởng đến Hub/What-if, cần khai báo crosswalk từ ID trạm nguồn sang `HUB-01`…`HUB-05`:
+
+```toml
+[sensors]
+gbfs_feed_url = "<GBFS discovery URL>"
+gbfs_station_map = { "<GBFS station_id>" = "HUB-01" }
+plug_location_map = { "<OCPI location_id>" = "HUB-01" }
+```
+
+Chỉ bản tin khớp crosswalk mới được đồng bộ vào tài nguyên vận hành; bản tin chưa khớp được báo là chưa ánh xạ và bỏ qua, không tự chia xe theo tỷ lệ giả lập. Số xe theo từng Hub và tỷ lệ giữa các Hub được lấy từ các bản ghi GBFS thực tế sau khi ánh xạ; không lấy mẫu 5%. Feed ngoài mạng lưới địa phương không đại diện cho Hub ở Việt Nam nếu không có crosswalk đã xác minh. GBFS chỉ có pin khi feed công bố `current_fuel_percent`.
 
 Khi một người dùng đăng nhập và đã cấu hình nguồn, dữ liệu API tự làm mới nền mỗi 3 phút. Khi nguồn lỗi liên tiếp, hệ thống giãn nhịp thử lại. Nút **Cập nhật API** cho phép lấy snapshot theo yêu cầu. Để dùng API, chạy `Remove-Item Env:EMOBILITY_SENSOR_OFFLINE -ErrorAction SilentlyContinue` trước khi khởi động app. Để demo ngoại tuyến, đặt biến trên bằng `1` và dùng **Ghi snapshot cảm biến mô phỏng**.
 
@@ -54,6 +63,7 @@ Khi một người dùng đăng nhập và đã cấu hình nguồn, dữ liệu
 Xem [kịch bản kiểm thử 6 SUB và cách gửi nhánh cho nhóm](TEST_PLAN.md).
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pytest -q
 .\.venv\Scripts\python.exe -m unittest discover -s modules/sub04 -p "test_*.py" -v
 ```

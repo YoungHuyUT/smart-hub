@@ -728,16 +728,28 @@ def generate_recommendations(result: dict[str, Any]) -> list[dict[str, Any]]:
                 )
 
     if "low_battery_risk" in codes:
-        low_battery = int(metrics_by_id.get("low_battery_vehicles", {}).get("after", 0) or 0)
+        low_battery_metric = metrics_by_id.get("low_battery_vehicles", {})
+        low_battery = int(low_battery_metric.get("after", 0) or 0)
+        vehicle_ids = list(low_battery_metric.get("vehicle_ids", []))
         local_capacity = _available_charging_points(result.get("snapshot", {}))
         if local_capacity >= max(1, low_battery):
+            vehicle_label = ", ".join(vehicle_ids)
             recommendations.append(
                 {
-                    "action": "Ưu tiên xếp lịch sạc sớm cho nhóm xe dưới ngưỡng pin trước ca cao điểm kế tiếp.",
+                    "action": (
+                        f"Ưu tiên xếp lịch sạc cho xe {vehicle_label}."
+                        if vehicle_label
+                        else "Ưu tiên xếp lịch sạc sớm cho nhóm xe dưới ngưỡng pin."
+                    ),
                     "feasibility": f"Đủ {local_capacity} trụ rảnh tại trạm",
-                    "reason": f"Mô hình ghi nhận {low_battery} xe dưới {_LOW_BATTERY_THRESHOLD}% pin; chưa tự tạo lịch thật.",
-                    "nav_target": "resources",
-                    "nav_label": "Giám sát tài nguyên sạc →",
+                    "reason": (
+                        f"Mô hình dự báo {low_battery} xe dưới {_LOW_BATTERY_THRESHOLD}% pin. "
+                        "Chọn yêu cầu, khung giờ và trụ sạc cụ thể trước khi xác nhận."
+                    ),
+                    "nav_target": "charging",
+                    "hub_id": selected_hub_id,
+                    "vehicle_ids": vehicle_ids,
+                    "nav_label": "Lập lịch sạc →",
                 }
             )
 
@@ -986,9 +998,17 @@ def _battery_metrics(
     average_after = round(sum(after) / len(after), 1)
     low_before = sum(level < _LOW_BATTERY_THRESHOLD for level in before)
     low_after = sum(level < _LOW_BATTERY_THRESHOLD for level in after)
+    low_battery_metric = _metric(
+        "low_battery_vehicles", "Xe dưới ngưỡng pin an toàn", low_before, low_after, "xe"
+    )
+    low_battery_metric["vehicle_ids"] = [
+        vehicle["vehicle_id"]
+        for vehicle, level in zip(vehicles, after)
+        if level < _LOW_BATTERY_THRESHOLD
+    ]
     return [
         _metric("battery_average", "Pin trung bình đội xe sẵn sàng", average_before, average_after, "%"),
-        _metric("low_battery_vehicles", "Xe dưới ngưỡng pin an toàn", low_before, low_after, "xe"),
+        low_battery_metric,
     ]
 
 
@@ -1038,7 +1058,10 @@ def _find_vehicle_donor(
         if hub_id == selected_hub_id or not hub or hub.get("data_validity", "VALID") != "VALID":
             continue
         held = max(int(hub.get("reserved_slot_count", 0) or 0), pending.get(hub_id, 0))
-        transferable = count - held - 1
+        # Demo-friendly: allow transfer if donor has at least the shortage amount after reservations
+        # Keep minimum 1 vehicle buffer only if donor has very few vehicles
+        buffer = 1 if count <= 3 else 0
+        transferable = max(0, count - held - buffer)
         if transferable >= shortage:
             candidates.append({"hub_id": hub_id, "name": hub["name"], "available": transferable})
     return max(candidates, key=lambda item: item["available"], default=None)

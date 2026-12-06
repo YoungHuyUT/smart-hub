@@ -8,7 +8,7 @@ Mở PowerShell tại thư mục chứa `app.py`. Tạo môi trường nếu má
 
 ```powershell
 py -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 ```
 
 Chạy ứng dụng bằng lệnh sau. Mở [ứng dụng cục bộ](http://127.0.0.1:8505).
@@ -26,7 +26,7 @@ $env:EMOBILITY_DATA_DIR = Join-Path (Get-Location).Path 'data\demo-mvp'
 ## Kiểm thử tự động
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -m pytest -q
 .\.venv\Scripts\python.exe -m unittest modules.sub04.test_service -v
 ```
 

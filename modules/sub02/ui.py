@@ -19,7 +19,7 @@ from modules.sub02.service import (
     report_trip_incident,
     return_vehicle,
 )
-from shared.enums import RESERVATION_PENDING
+from shared.constants import RESERVATION_PENDING
 
 _FULL = (
     {"width": "stretch"}
