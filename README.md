@@ -34,7 +34,7 @@ $env:EMOBILITY_SENSOR_OFFLINE = '1'
 
 ### Cấu hình nguồn sensor API
 
-`secrets.toml` cục bộ chứa URL GBFS và Plug Charging key; file này đã được gitignore. Để dữ liệu ảnh hưởng đến Hub/What-if, cần khai báo crosswalk từ ID trạm nguồn sang `HUB-01`…`HUB-05`:
+`secrets.toml` cục bộ chứa URL GBFS và Plug Charging key; file này đã được gitignore. Khi không có API Việt Nam, ứng dụng dùng API nước ngoài làm dữ liệu mô phỏng. Các crosswalk sau là tùy chọn nếu muốn gán thủ công một nguồn vào Hub:
 
 ```toml
 [sensors]
@@ -43,7 +43,7 @@ gbfs_station_map = { "<GBFS station_id>" = "HUB-01" }
 plug_location_map = { "<OCPI location_id>" = "HUB-01" }
 ```
 
-Chỉ bản tin khớp crosswalk mới được đồng bộ vào tài nguyên vận hành; bản tin chưa khớp được báo là chưa ánh xạ và bỏ qua, không tự chia xe theo tỷ lệ giả lập. Số xe theo từng Hub và tỷ lệ giữa các Hub được lấy từ các bản ghi GBFS thực tế sau khi ánh xạ; không lấy mẫu 5%. Feed ngoài mạng lưới địa phương không đại diện cho Hub ở Việt Nam nếu không có crosswalk đã xác minh. GBFS chỉ có pin khi feed công bố `current_fuel_percent`.
+Không cần khai báo crosswalk để chạy demo: bản tin chưa map được gán ổn định vào Hub mô phỏng theo tỷ trọng demo cố định HUB-01…HUB-05 là 32:25:20:14:9 (không suy ra từ feed API). Sau đó hệ thống lấy mẫu ổn định khoảng 5% số thực thể xe GBFS và EVSE Plug; không giới hạn tổng số theo kho Hub nội bộ. Với feed rất nhỏ, tổng mẫu có thể làm tròn lên ít nhất một thực thể. Dữ liệu thực thể vẫn đến từ API, nhưng phân bổ Hub mô phỏng không đại diện cho tỷ lệ hay vị trí thật tại Việt Nam. GBFS chỉ có pin khi feed công bố `current_fuel_percent`.
 
 Khi một người dùng đăng nhập và đã cấu hình nguồn, dữ liệu API tự làm mới nền mỗi 3 phút. Khi nguồn lỗi liên tiếp, hệ thống giãn nhịp thử lại. Nút **Cập nhật API** cho phép lấy snapshot theo yêu cầu. Để dùng API, chạy `Remove-Item Env:EMOBILITY_SENSOR_OFFLINE -ErrorAction SilentlyContinue` trước khi khởi động app. Để demo ngoại tuyến, đặt biến trên bằng `1` và dùng **Ghi snapshot cảm biến mô phỏng**.
 

@@ -156,14 +156,14 @@ class SensorLiveSyncTests(SQLiteTestCase):
             self.assertGreater(result["accepted"], 0)
 
         state = storage.get_state()
-        self.assertEqual(len(state["vehicles"]), 40)
-        self.assertEqual(len(state["charging_points"]), 100)
+        self.assertEqual(len(state["vehicles"]), 2)
+        self.assertEqual(len(state["charging_points"]), 5)
         self.assertEqual(
             {
                 hub_id: sum(vehicle["hub_id"] == hub_id for vehicle in state["vehicles"])
                 for hub_id in _GBFS_STATION_MAP.values()
             },
-            {"HUB-01": 20, "HUB-02": 10, "HUB-03": 5, "HUB-04": 3, "HUB-05": 2},
+            {"HUB-01": 1, "HUB-02": 1, "HUB-03": 0, "HUB-04": 0, "HUB-05": 0},
         )
         self.assertTrue(all(v["vehicle_id"].startswith("DOTT-") for v in state["vehicles"]))
         self.assertTrue(all(cp["charging_point_id"].startswith("PLUG-") for cp in state["charging_points"]))

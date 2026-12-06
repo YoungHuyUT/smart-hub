@@ -65,7 +65,18 @@ _AUTO_REFRESH_INTERVAL_SECONDS = POLL_INTERVALS["vehicle_status"]
 # Backoff constants for retry on failure
 _AUTO_REFRESH_BACKOFF_BASE_SECONDS = 60
 _AUTO_REFRESH_BACKOFF_MAX_SECONDS = 1800
-PROVIDER_HUB_MAPPING_VERSION = "explicit-crosswalk-v1"
+# Foreign feeds can contain far more resources than the local demo. Keep a
+# stable 5% sample of real API entities in the demo inventory.
+DEMO_SENSOR_SCALE_RATIO = 0.05
+GBFS_DEMO_SAMPLING_VERSION = "five-percent-stable-v2"
+# Stable virtual-Hub distribution retained from the earlier demo logic.
+_DEMO_HUB_DISTRIBUTION = {
+    "HUB-01": 32,
+    "HUB-02": 25,
+    "HUB-03": 20,
+    "HUB-04": 14,
+    "HUB-05": 9,
+}
 _AUTO_REFRESH_GUARD = Lock()
 _AUTO_REFRESH_SCHEDULER_GUARD = Lock()
 _AUTO_REFRESH_SCHEDULER_STARTED = False
@@ -160,7 +171,7 @@ def _store_sensor_snapshots(events: list[dict[str, Any]], state: dict[str, Any])
         snapshots[provider] = {
             "source": provider_sources[provider],
             "captured_at": max((item.get("received_at") or "" for item in items), default=None),
-            "hub_mapping_version": PROVIDER_HUB_MAPPING_VERSION,
+            "demo_sampling": GBFS_DEMO_SAMPLING_VERSION if provider == "GBFS" else None,
             "entities": sorted(
                 items,
                 key=lambda item: (item["hub_id"], item["source_entity_id"]),
@@ -206,27 +217,97 @@ _LEGACY_SNAPSHOT_VIEW: dict[str, Any] | None = None
 def _latest_sensor_snapshots(state: dict[str, Any]) -> dict[str, Any]:
     global _LEGACY_SNAPSHOT_VIEW_RAW, _LEGACY_SNAPSHOT_VIEW
     snapshots = state.get("sensor_snapshots", {})
-    if all(
-        snapshot.get("hub_mapping_version") == PROVIDER_HUB_MAPPING_VERSION
-        for snapshot in snapshots.values()
-    ):
+    raw_gbfs = snapshots.get("GBFS")
+    if not raw_gbfs or raw_gbfs.get("demo_sampling") in {
+        GBFS_DEMO_SAMPLING_VERSION,
+        "five-percent-random-v1",
+        "two-percent-random-v1",
+    }:
         return snapshots
     with _LEGACY_SNAPSHOT_VIEW_LOCK:
         if _LEGACY_SNAPSHOT_VIEW_RAW is snapshots and _LEGACY_SNAPSHOT_VIEW is not None:
             return _LEGACY_SNAPSHOT_VIEW
-        filtered_snapshots = {}
-        for provider, snapshot in snapshots.items():
-            filtered = dict(snapshot)
-            if snapshot.get("hub_mapping_version") != PROVIDER_HUB_MAPPING_VERSION:
-                filtered["entities"] = [
-                    entity for entity in snapshot.get("entities", [])
-                    if entity.get("quality") != "SAMPLE_MAPPED" and entity.get("hub_id")
-                ]
-                filtered["hub_mapping_version"] = PROVIDER_HUB_MAPPING_VERSION
-            filtered_snapshots[provider] = filtered
+        gbfs = dict(raw_gbfs)
+        scaled_snapshots = dict(snapshots)
+        entities = gbfs.get("entities", [])
+        groups: dict[str, set[str]] = {}
+        for entity in entities:
+            if entity.get("entity_type") == "vehicle" and entity.get("hub_id"):
+                groups.setdefault(str(entity["hub_id"]), set()).add(
+                    str(entity.get("source_entity_id") or "")
+                )
+        total = sum(len(ids) for ids in groups.values())
+        target_total = max(1, int(total * DEMO_SENSOR_SCALE_RATIO + 0.5)) if total else 0
+        exact = {
+            hub_id: len(ids) * target_total / total
+            for hub_id, ids in groups.items()
+        } if total else {}
+        quotas = {hub_id: int(value) for hub_id, value in exact.items()}
+        remainder = target_total - sum(quotas.values())
+        for hub_id in sorted(
+            groups, key=lambda key: (-(exact[key] - quotas[key]), key)
+        )[:remainder]:
+            quotas[hub_id] += 1
+        selected: set[tuple[str, str]] = set()
+        for hub_id, ids in groups.items():
+            ordered = _deterministic_order(hub_id, ids)
+            selected.update((hub_id, source_id) for source_id in ordered[:quotas.get(hub_id, 0)])
+        gbfs["entities"] = [
+            entity for entity in entities
+            if entity.get("entity_type") != "vehicle"
+            or (
+                str(entity.get("hub_id") or ""),
+                str(entity.get("source_entity_id") or ""),
+            ) in selected
+        ]
+        sample_ratio = len(selected) / total if total else DEMO_SENSOR_SCALE_RATIO
+        gbfs["demo_sampling"] = GBFS_DEMO_SAMPLING_VERSION
+        scaled_snapshots["GBFS"] = gbfs
+        raw_plug = snapshots.get("Plug Charging")
+        if raw_plug:
+            plug = dict(raw_plug)
+            plug_entities = [
+                entity for entity in plug.get("entities", [])
+                if entity.get("entity_type") == "charging_point"
+            ]
+            by_hub: dict[str, list[str]] = {}
+            for entity in plug_entities:
+                by_hub.setdefault(str(entity.get("hub_id") or ""), []).append(
+                    str(entity.get("source_entity_id") or "")
+                )
+            source_ids = {hub_id: set(ids) for hub_id, ids in by_hub.items()}
+            plug_total = sum(len(ids) for ids in source_ids.values())
+            plug_target = (
+                max(1, int(plug_total * DEMO_SENSOR_SCALE_RATIO + 0.5))
+                if plug_total else 0
+            )
+            plug_exact = {
+                hub_id: len(ids) * plug_target / plug_total
+                for hub_id, ids in source_ids.items()
+            } if plug_total else {}
+            plug_quotas = {hub_id: int(value) for hub_id, value in plug_exact.items()}
+            plug_remainder = plug_target - sum(plug_quotas.values())
+            for hub_id in sorted(
+                source_ids,
+                key=lambda key: (-(plug_exact[key] - plug_quotas[key]), key),
+            )[:plug_remainder]:
+                plug_quotas[hub_id] += 1
+            chosen: set[tuple[str, str]] = set()
+            for hub_id, ids in by_hub.items():
+                ordered = _deterministic_order(hub_id, source_ids[hub_id])
+                chosen.update((hub_id, source_id) for source_id in ordered[:plug_quotas.get(hub_id, 0)])
+            plug["entities"] = [
+                entity for entity in plug.get("entities", [])
+                if entity.get("entity_type") != "charging_point"
+                or (
+                    str(entity.get("hub_id") or ""),
+                    str(entity.get("source_entity_id") or ""),
+                ) in chosen
+            ]
+            scaled_snapshots["Plug Charging"] = plug
         _LEGACY_SNAPSHOT_VIEW_RAW = snapshots
-        _LEGACY_SNAPSHOT_VIEW = filtered_snapshots
-        return filtered_snapshots
+        _LEGACY_SNAPSHOT_VIEW = scaled_snapshots
+        return scaled_snapshots
 
 
 @atomic
@@ -424,8 +505,130 @@ def get_refresh_status() -> dict[str, Any]:
     return dict(get_state().get("sensor_refresh", {}))
 
 
-def _aggregate_gbfs_station_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Aggregate mapped GBFS dock counts per local Hub without scaling API values."""
+def _assign_sample_hubs(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Assign foreign provider entities to demo Hubs using stable prior weights."""
+    state = get_state()
+    hub_ids = sorted(hub["hub_id"] for hub in state["hubs"])
+    if not hub_ids:
+        return events
+    source_keys = sorted({
+        (
+            str(event.get("source", "external")),
+            str(
+                event.get("source_hub_id")
+                or event.get("source_entity_id")
+                or event.get("sensor_id", "unknown")
+            ),
+        )
+        for event in events
+        if not event.get("hub_id")
+    })
+    weights = [_DEMO_HUB_DISTRIBUTION.get(hub_id, 1) for hub_id in hub_ids]
+    total_weight = sum(weights)
+    source_hubs = {}
+    for key in source_keys:
+        digest = sha256("\x1f".join(key).encode("utf-8")).digest()
+        pick = int.from_bytes(digest[:8], "big") % total_weight
+        for hub_id, weight in zip(hub_ids, weights):
+            if pick < weight:
+                source_hubs[key] = hub_id
+                break
+            pick -= weight
+    assigned = []
+    for event in events:
+        if event.get("hub_id"):
+            assigned.append(event)
+            continue
+        provider = str(event.get("source", "external"))
+        source_id = str(
+            event.get("source_hub_id")
+            or event.get("source_entity_id")
+            or event.get("sensor_id", "unknown")
+        )
+        key = (provider, source_id)
+        assigned.append({
+            **event,
+            "hub_id": source_hubs[key],
+            "quality": "SAMPLE_MAPPED",
+            "source": f"{provider} · dữ liệu mẫu gán vào Hub VN",
+        })
+    return assigned
+
+
+def _deterministic_order(
+    hub_id: str, ids: set[str] | list[str], preferred_ids: set[str] | None = None
+) -> list[str]:
+    """Order source IDs stably per Hub, keeping previously active entities first."""
+    preferred = preferred_ids or set()
+    return sorted(
+        set(ids),
+        key=lambda source_id: (
+            0 if source_id in preferred else 1,
+            sha256(f"{hub_id}\x1f{source_id}".encode("utf-8")).hexdigest(),
+            source_id,
+        ),
+    )
+
+
+def _sample_entity_events(
+    events: list[dict[str, Any]], *, entity_type: str, ratio: float | None = None,
+    target_per_hub: int | dict[str, int] | None = None,
+    preferred_ids: set[str] | None = None,
+) -> tuple[list[dict[str, Any]], float]:
+    """Select real entities stably per Hub and return the achieved sample ratio."""
+    if ratio is not None and not 0 < ratio <= 1:
+        raise ValueError("Tỷ lệ scale sensor phải nằm trong (0, 1].")
+    if (ratio is None) == (target_per_hub is None):
+        raise ValueError("Cần chỉ định đúng một trong ratio hoặc target_per_hub.")
+    groups: dict[str, set[str]] = {}
+    for event in events:
+        if event.get("entity_type") != entity_type:
+            continue
+        hub_id = str(event.get("hub_id") or "")
+        source_id = str(event.get("source_entity_id") or event.get("entity_id") or "")
+        if hub_id and source_id:
+            groups.setdefault(hub_id, set()).add(source_id)
+    total = sum(len(ids) for ids in groups.values())
+    if not total or ratio == 1:
+        return events, 1.0
+
+    selected: set[tuple[str, str]] = set()
+    quotas: dict[str, int] = {}
+    if target_per_hub is None:
+        target = max(1, int(total * (ratio or 0) + 0.5))
+        exact = {hub_id: len(ids) * target / total for hub_id, ids in groups.items()}
+        quotas = {hub_id: int(value) for hub_id, value in exact.items()}
+        remainder = target - sum(quotas.values())
+        for hub_id in sorted(
+            groups, key=lambda key: (-(exact[key] - quotas[key]), key)
+        )[:remainder]:
+            quotas[hub_id] += 1
+    for hub_id, ids in groups.items():
+        ordered = _deterministic_order(hub_id, ids, preferred_ids=preferred_ids)
+        local_target = (
+            target_per_hub.get(hub_id, 0)
+            if isinstance(target_per_hub, dict) else target_per_hub
+        )
+        quota = (
+            min(local_target or 0, len(ordered))
+            if target_per_hub is not None
+            else min(len(ordered), quotas.get(hub_id, 0))
+        )
+        selected.update((hub_id, source_id) for source_id in ordered[:quota])
+
+    kept = [
+        event for event in events
+        if event.get("entity_type") != entity_type
+        or (
+            str(event.get("hub_id") or ""),
+            str(event.get("source_entity_id") or event.get("entity_id") or ""),
+        ) in selected
+    ]
+    return kept, len(selected) / total
+
+
+def _scale_gbfs_station_events(events: list[dict[str, Any]], ratio: float) -> list[dict[str, Any]]:
+    """Aggregate and scale GBFS dock counts per assigned local Hub."""
     aggregated: dict[tuple[str, str], dict[str, Any]] = {}
     passthrough = []
     target_metrics = {"available_dock_count", "total_dock_count"}
@@ -441,25 +644,35 @@ def _aggregate_gbfs_station_events(events: list[dict[str, Any]]) -> list[dict[st
         entry = aggregated.setdefault(key, {"value": 0, "event": event})
         entry["value"] += value
     for (hub_id, metric), entry in aggregated.items():
+        scaled = int(entry["value"] * ratio + 0.5)
         passthrough.append({
             **entry["event"],
-            "sensor_id": f"GBFS:aggregated-parking:{hub_id}",
-            "source_entity_id": f"aggregated-parking:{hub_id}",
-            "entity_id": f"GBFS:aggregated-parking:{hub_id}",
+            "sensor_id": f"GBFS:scaled-parking:{hub_id}",
+            "source_entity_id": f"scaled-parking:{hub_id}",
+            "entity_id": f"GBFS:scaled-parking:{hub_id}",
             "metric": metric,
-            "value": entry["value"],
-            "quality": "AGGREGATED",
+            "value": scaled,
+            "quality": "SAMPLE_MAPPED",
         })
     values_by_hub: dict[str, dict[str, int]] = {}
     for event in passthrough:
-        if event.get("metric") in target_metrics and event.get("source_entity_id", "").startswith("aggregated-parking:"):
+        if event.get("metric") in target_metrics and event.get("source_entity_id", "").startswith("scaled-parking:"):
             values_by_hub.setdefault(str(event.get("hub_id")), {})[event["metric"]] = int(event["value"])
     for event in passthrough:
-        if event.get("metric") == "available_dock_count" and event.get("source_entity_id", "").startswith("aggregated-parking:"):
+        if event.get("metric") == "available_dock_count" and event.get("source_entity_id", "").startswith("scaled-parking:"):
             hub_values = values_by_hub.get(str(event.get("hub_id")), {})
             if "total_dock_count" in hub_values:
                 event["value"] = min(int(event["value"]), hub_values["total_dock_count"])
     return passthrough
+
+
+def _scale_gbfs_vehicle_events(
+    events: list[dict[str, Any]], *, preferred_ids: set[str] | None = None
+) -> tuple[list[dict[str, Any]], float]:
+    """Select a stable 5% sample of real GBFS vehicles."""
+    return _sample_entity_events(
+        events, entity_type="vehicle", ratio=DEMO_SENSOR_SCALE_RATIO, preferred_ids=preferred_ids
+    )
 
 
 def _map_gbfs_vehicle_type(raw_type: Any) -> str:
@@ -779,7 +992,7 @@ def _persist_live_batch(incoming: list[dict[str, Any]], empty_providers: set[str
     for provider in empty_providers:
         snapshots[provider] = {
             "source": provider, "captured_at": captured_at, "entities": [],
-            "hub_mapping_version": PROVIDER_HUB_MAPPING_VERSION,
+            "demo_sampling": GBFS_DEMO_SAMPLING_VERSION if provider == "GBFS" else None,
         }
     if providers := changed | empty_providers:
         sync_snapshots_to_operational_state(providers)
@@ -886,24 +1099,66 @@ def collect_live(
             sync_state["gbfs_poll_state"] = gbfs_poll_state_updated
 
         empty_providers = {provider for provider, (rows, _) in fetched.items() if not rows}
-        batch_rows: list[dict[str, Any]] = []
-        local_hub_ids = {str(hub["hub_id"]) for hub in get_state().get("hubs", [])}
-        for provider, (rows, message) in fetched.items():
-            mapped_rows = [
-                event for event in rows
-                if str(event.get("hub_id") or "") in local_hub_ids
+        current_state = get_state()
+        preferred_vehicle_ids = {
+            str(vehicle.get("source_entity_id"))
+            for vehicle in current_state.get("vehicles", [])
+            if vehicle.get("source_entity_id")
+        }
+        preferred_point_ids = {
+            str(point.get("source_entity_id"))
+            for point in current_state.get("charging_points", [])
+            if point.get("source_entity_id")
+        }
+        if "GBFS" in fetched:
+            gbfs_rows = _assign_sample_hubs(fetched["GBFS"][0])
+            sampled_vehicles, sample_ratio = _scale_gbfs_vehicle_events(
+                gbfs_rows, preferred_ids=preferred_vehicle_ids
+            )
+            sampled_stations = _scale_gbfs_station_events(
+                gbfs_rows, sample_ratio or DEMO_SENSOR_SCALE_RATIO
+            )
+            gbfs_rows = [
+                event for event in sampled_stations
+                if event.get("entity_type") != "vehicle"
             ]
-            unmapped_count = len(rows) - len(mapped_rows)
-            if unmapped_count:
-                message = (
-                    f"{message} {len(mapped_rows)} bản tin khớp Hub địa phương; "
-                    f"bỏ qua {unmapped_count} bản tin chưa được ánh xạ."
+            gbfs_rows.extend(
+                event for event in sampled_vehicles
+                if event.get("entity_type") == "vehicle"
+            )
+            vehicle_count = len({
+                str(event.get("source_entity_id") or event.get("entity_id") or "")
+                for event in gbfs_rows
+                if event.get("entity_type") == "vehicle"
+                and event.get("metric") == "vehicle_status"
+            })
+            message = (
+                f"{fetched['GBFS'][1]} Đồng bộ {vehicle_count} xe "
+                f"(mẫu API ổn định khoảng {sample_ratio:.0%})."
+            )
+            fetched["GBFS"] = (gbfs_rows, message)
+
+        batch_rows: list[dict[str, Any]] = []
+        for provider, (rows, message) in fetched.items():
+            mapped_rows = _assign_sample_hubs(rows) if provider == "Plug Charging" else rows
+            if provider == "Plug Charging":
+                mapped_rows, plug_ratio = _sample_entity_events(
+                    mapped_rows,
+                    entity_type="charging_point",
+                    ratio=DEMO_SENSOR_SCALE_RATIO,
+                    preferred_ids=preferred_point_ids,
                 )
-            if not mapped_rows:
-                empty_providers.add(provider)
+                point_count = len({
+                    str(event.get("source_entity_id") or event.get("entity_id") or "")
+                    for event in mapped_rows
+                    if event.get("entity_type") == "charging_point"
+                    and event.get("metric") == "connector_status"
+                })
+                message = (
+                    f"{message} Đồng bộ {point_count} trụ "
+                    f"(mẫu API ổn định khoảng {plug_ratio:.0%})."
+                )
             received_total += len(mapped_rows)
-            if provider == "GBFS":
-                mapped_rows = _aggregate_gbfs_station_events(mapped_rows)
             batch_rows.extend(mapped_rows)
             sources[provider] = message
             _record_refresh_progress(provider, message)

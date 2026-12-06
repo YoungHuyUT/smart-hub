@@ -28,7 +28,54 @@ def sample_event(metric, value, *, kind="vehicle", entity="sample-bike"):
 
 
 class SensorIsolationTests(SQLiteTestCase):
-    def test_unmapped_gbfs_vehicles_do_not_replace_local_hub_fleet(self):
+    def test_gbfs_live_sync_uses_stable_five_percent_of_real_vehicles(self):
+        observed = datetime.now().astimezone().isoformat(timespec="seconds")
+        events = []
+        for index in range(1000):
+            vehicle_id = f"foreign-bike-{index:04d}"
+            latitude, longitude = (0.0, 0.0) if index < 20 else (10.0, 10.0)
+            for metric, value, unit in (
+                ("vehicle_status", "AVAILABLE", "state"),
+                ("battery_level", 85, "%"),
+            ):
+                events.append({
+                    "sensor_id": vehicle_id,
+                    "hub_id": None,
+                    "source_hub_id": None,
+                    "source_entity_id": vehicle_id,
+                    "entity_type": "vehicle",
+                    "entity_id": vehicle_id,
+                    "metric": metric,
+                    "value": value,
+                    "unit": unit,
+                    "source_latitude": latitude,
+                    "source_longitude": longitude,
+                    "observed_at": observed,
+                    "quality": "VALID",
+                    "source": "GBFS foreign-network",
+                })
+
+        with patch(
+            "modules.sensors.gbfs.read_feed",
+            return_value=("foreign-network", events, {}),
+        ):
+            sensors.collect_live(gbfs_url="https://gbfs.example.invalid/gbfs.json")
+
+        entities = storage.get_state()["sensor_snapshots"]["GBFS"]["entities"]
+        self.assertEqual(len(entities), 50)
+        self.assertEqual(len(storage.get_state()["vehicles"]), 50)
+        self.assertTrue(all(entity.get("source_entity_id") for entity in entities))
+        self.assertTrue(all(entity.get("quality") == "SAMPLE_MAPPED" for entity in entities))
+        hub_counts = {
+            hub_id: sum(entity["hub_id"] == hub_id for entity in entities)
+            for hub_id in ("HUB-01", "HUB-02", "HUB-03", "HUB-04", "HUB-05")
+        }
+        self.assertEqual(hub_counts, {
+            "HUB-01": 16, "HUB-02": 14, "HUB-03": 9, "HUB-04": 7, "HUB-05": 4,
+        })
+        self.assertIn("khoảng 5%", storage.get_state()["sensor_refresh"]["last_sources"]["GBFS"])
+
+    def test_unlocated_foreign_gbfs_vehicles_are_sampled_at_five_percent(self):
         observed = datetime.now().astimezone().isoformat(timespec="seconds")
         events = []
         for index in range(40):
@@ -59,31 +106,67 @@ class SensorIsolationTests(SQLiteTestCase):
             sensors.collect_live(gbfs_url="https://gbfs.example.invalid/gbfs.json")
 
         vehicles = storage.get_state()["vehicles"]
-        self.assertEqual(len(vehicles), 50)
-        self.assertTrue(all(not vehicle.get("source_entity_id") for vehicle in vehicles))
+        self.assertEqual(len(vehicles), 2)
+        self.assertTrue(all(vehicle.get("source_entity_id") for vehicle in vehicles))
         current = storage.get_state()
-        self.assertFalse(current["sensor_snapshots"]["GBFS"]["entities"])
-        self.assertIn("chưa được ánh xạ", current["sensor_refresh"]["last_sources"]["GBFS"])
+        self.assertEqual(len(current["sensor_snapshots"]["GBFS"]["entities"]), 2)
+        self.assertIn("Đồng bộ 2 xe", current["sensor_refresh"]["last_sources"]["GBFS"])
 
-    def test_legacy_synthetic_hub_assignments_are_excluded_from_provider_snapshots(self):
+    def test_foreign_plug_evse_uses_same_five_percent_sample(self):
+        observed = datetime.now().astimezone().isoformat(timespec="seconds")
+        events = []
+        for index in range(100):
+            source_id = f"foreign-evse-{index:03d}"
+            for metric, value, unit in (
+                ("connector_status", "AVAILABLE", "state"),
+                ("rated_power", 7.0, "kW"),
+            ):
+                events.append({
+                    "sensor_id": source_id,
+                    "hub_id": None,
+                    "source_hub_id": f"foreign-location-{index}",
+                    "source_entity_id": source_id,
+                    "entity_type": "charging_point",
+                    "entity_id": source_id,
+                    "metric": metric,
+                    "value": value,
+                    "unit": unit,
+                    "observed_at": observed,
+                    "quality": "VALID",
+                    "source": "Plug Charging OCPI 2.2.1",
+                })
+
+        with patch("modules.sensors.plug_ocpi.read_feed", return_value=events):
+            sensors.collect_live(plug_api_key="fixture-key")
+
+        entities = storage.get_state()["sensor_snapshots"]["Plug Charging"]["entities"]
+        self.assertEqual(len(entities), 5)
+        self.assertEqual(entities[0]["entity_type"], "charging_point")
+        self.assertIn("khoảng 5%", storage.get_state()["sensor_refresh"]["last_sources"]["Plug Charging"])
+
+    def test_legacy_unscaled_snapshots_are_sampled_read_only_at_five_percent(self):
         state = {
             "sensor_snapshots": {
                 "GBFS": {
-                    "entities": [{
-                        "hub_id": "HUB-01",
-                        "source_entity_id": "foreign-bike",
-                        "entity_type": "vehicle",
-                        "quality": "SAMPLE_MAPPED",
-                        "metrics": {"vehicle_status": "AVAILABLE"},
-                    }],
+                    "entities": [
+                        {
+                            "hub_id": "HUB-01",
+                            "source_entity_id": f"foreign-bike-{index:03d}",
+                            "entity_type": "vehicle",
+                            "quality": "SAMPLE_MAPPED",
+                            "metrics": {"vehicle_status": "AVAILABLE"},
+                        }
+                        for index in range(100)
+                    ],
                 },
             },
         }
 
         snapshots = sensors._latest_sensor_snapshots(state)
 
-        self.assertEqual(snapshots["GBFS"]["entities"], [])
-        self.assertNotIn("hub_mapping_version", state["sensor_snapshots"]["GBFS"])
+        self.assertEqual(len(snapshots["GBFS"]["entities"]), 5)
+        self.assertEqual(len(state["sensor_snapshots"]["GBFS"]["entities"]), 100)
+        self.assertEqual(snapshots["GBFS"]["demo_sampling"], sensors.GBFS_DEMO_SAMPLING_VERSION)
 
     def test_external_samples_leave_returned_vehicle_and_charging_supply_unchanged(self):
         reservation = discovery.create_reservation(self.state, "STU-001", "HUB-01")
