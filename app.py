@@ -157,8 +157,8 @@ _STUDENT_MOBILE_CSS = """
 [data-testid="stAppViewContainer"] [data-testid="stMainBlockContainer"] {
     max-width: 390px !important;
     width: calc(100% - 32px) !important;
-    height: min(900px, calc(100dvh - 32px)) !important;
-    min-height: min(900px, calc(100dvh - 32px)) !important;
+    height: 720px !important;
+    min-height: 720px !important;
     background-color: var(--color-surface) !important;
     margin: 16px auto !important;
     box-sizing: border-box !important;
