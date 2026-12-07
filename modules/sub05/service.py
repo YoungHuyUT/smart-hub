@@ -20,6 +20,7 @@ from shared.state import (
     point_blocked,
     point_validity,
     record_audit_log,
+    vehicle_has_active_charge,
 )
 
 NEAR_CAPACITY_FREE_RATIO = 0.20
@@ -603,6 +604,8 @@ def _validate_dispatch(
             problems.append(f"{vid} (không ở Hub nguồn)")
         elif vehicle["status"] not in allowed_statuses or vehicle.get("incident_blocked"):
             problems.append(f"{vid} ({vehicle['status']})")
+        elif vehicle_has_active_charge(state, vid):
+            problems.append(f"{vid} (đang sạc)")
         elif vehicle.get("battery_level", 0) < MIN_OPERATING_BATTERY:
             problems.append(f"{vid} (pin thấp {vehicle.get('battery_level')}%)")
         elif vid in in_transit:
@@ -616,6 +619,7 @@ def _validate_dispatch(
             and not v.get("incident_blocked")
             and v.get("battery_level", 0) >= MIN_OPERATING_BATTERY
             and v["vehicle_id"] not in in_transit
+            and not vehicle_has_active_charge(state, v["vehicle_id"])
             for v in state["vehicles"]
         )
         held = int(source.get("reserved_slot_count", 0))

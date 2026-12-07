@@ -410,7 +410,8 @@ def _claim_auto_refresh(force: bool = False) -> bool:
 
 @atomic
 def _record_refresh_result(
-    sources: dict[str, str], *, accepted: int | None = None, received: int | None = None
+    sources: dict[str, str], *, accepted: int | None = None, received: int | None = None,
+    gbfs_source_id: str | None = None, gbfs_poll_state: dict[str, Any] | None = None,
 ) -> None:
     state = get_state()
     sync = state.setdefault("sensor_refresh", {})
@@ -437,6 +438,9 @@ def _record_refresh_result(
         sync["last_accepted"] = accepted
     if received is not None:
         sync["last_received"] = received
+    if gbfs_poll_state is not None:
+        sync["gbfs_poll_state"] = gbfs_poll_state
+        sync["gbfs_poll_source_id"] = gbfs_source_id
 
 
 @atomic
@@ -1062,9 +1066,13 @@ def collect_live(
     sources: dict[str, str] = {}
     jobs = {}
 
-    # Load previous poll state for conditional GET
-    state = get_state()
-    gbfs_poll_state = state.get("sensor_refresh", {}).get("gbfs_poll_state", {})
+    gbfs_source_id = sha256(gbfs_url.encode()).hexdigest() if gbfs_url else None
+    refresh = get_refresh_status()
+    gbfs_poll_state = (
+        refresh.get("gbfs_poll_state", {})
+        if gbfs_source_id == refresh.get("gbfs_poll_source_id") else {}
+    )
+    gbfs_poll_state_updated = None
 
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="sensor-provider") as pool:
         if gbfs_url:
@@ -1076,7 +1084,6 @@ def collect_live(
         else:
             sources["Plug Charging"] = "Chưa cấu hình plug_api_key."
         fetched: dict[str, tuple[list[dict[str, Any]], str]] = {}
-        gbfs_poll_state_updated = {}
         for future in as_completed(jobs.values()):
             provider = next(name for name, job in jobs.items() if job is future)
             try:
@@ -1092,11 +1099,6 @@ def collect_live(
             except (SensorSourceError, KeyError, TypeError, ValueError) as exc:
                 sources[provider] = str(exc) or f"{provider} payload không đúng cấu trúc hỗ trợ."
                 _record_refresh_progress(provider, sources[provider])
-
-        # Save updated poll state
-        if gbfs_poll_state_updated:
-            sync_state = state.setdefault("sensor_refresh", {})
-            sync_state["gbfs_poll_state"] = gbfs_poll_state_updated
 
         empty_providers = {provider for provider, (rows, _) in fetched.items() if not rows}
         current_state = get_state()
@@ -1164,7 +1166,10 @@ def collect_live(
             _record_refresh_progress(provider, message)
         if batch_rows or empty_providers:
             accepted_total = _persist_live_batch(batch_rows, empty_providers)
-    _record_refresh_result(sources, accepted=accepted_total, received=received_total)
+    _record_refresh_result(
+        sources, accepted=accepted_total, received=received_total,
+        gbfs_source_id=gbfs_source_id, gbfs_poll_state=gbfs_poll_state_updated,
+    )
     return {"accepted": accepted_total, "received": received_total, "sources": sources}
 
 

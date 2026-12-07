@@ -45,7 +45,7 @@ plug_location_map = { "<OCPI location_id>" = "HUB-01" }
 
 Không cần khai báo crosswalk để chạy demo: bản tin chưa map được gán ổn định vào Hub mô phỏng theo tỷ trọng demo cố định HUB-01…HUB-05 là 32:25:20:14:9 (không suy ra từ feed API). Sau đó hệ thống lấy mẫu ổn định khoảng 5% số thực thể xe GBFS và EVSE Plug; không giới hạn tổng số theo kho Hub nội bộ. Với feed rất nhỏ, tổng mẫu có thể làm tròn lên ít nhất một thực thể. Dữ liệu thực thể vẫn đến từ API, nhưng phân bổ Hub mô phỏng không đại diện cho tỷ lệ hay vị trí thật tại Việt Nam. GBFS chỉ có pin khi feed công bố `current_fuel_percent`.
 
-Khi một người dùng đăng nhập và đã cấu hình nguồn, dữ liệu API tự làm mới nền mỗi 3 phút. Khi nguồn lỗi liên tiếp, hệ thống giãn nhịp thử lại. Nút **Cập nhật API** cho phép lấy snapshot theo yêu cầu. Để dùng API, chạy `Remove-Item Env:EMOBILITY_SENSOR_OFFLINE -ErrorAction SilentlyContinue` trước khi khởi động app. Để demo ngoại tuyến, đặt biến trên bằng `1` và dùng **Ghi snapshot cảm biến mô phỏng**.
+Khi một người dùng đăng nhập và đã cấu hình nguồn, hệ thống lên lịch làm mới nền sau khoảng 30 giây kể từ lần làm mới thành công. Khi các nguồn đều lỗi liên tiếp, hệ thống giãn nhịp thử lại. Nút **Cập nhật API** cho phép lấy snapshot theo yêu cầu. Để dùng API, chạy `Remove-Item Env:EMOBILITY_SENSOR_OFFLINE -ErrorAction SilentlyContinue` trước khi khởi động app. Để demo ngoại tuyến, đặt biến trên bằng `1` và dùng **Ghi snapshot cảm biến mô phỏng**.
 
 ## 3. Thứ tự demo 6 phân hệ
 

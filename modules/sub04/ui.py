@@ -992,26 +992,13 @@ def _whatif_schedule_draft_form(state, hub_id, candidate_rows):
             **_FULL,
         ):
             try:
-                if vehicle:
-                    request = service.receive_shared_vehicle_charging_need(
-                        state,
-                        vehicle["vehicle_id"],
-                        vehicle["battery_level"],
-                        end.isoformat(),
-                    )
-                elif request and request.get("vehicle_id"):
-                    request = service.receive_shared_vehicle_charging_need(
-                        state,
-                        request["vehicle_id"],
-                        request["current_battery"],
-                        end.isoformat(),
-                    )
-                proposal = service.propose_charging_schedule(
+                proposal = service.propose_whatif_charging_schedule(
                     state,
-                    request["request_id"],
                     start.isoformat(),
                     end.isoformat(),
                     point_id,
+                    request_id=request["request_id"] if request else None,
+                    vehicle_id=vehicle["vehicle_id"] if vehicle else None,
                 )
             except ValueError as error:
                 st.error(str(error))
