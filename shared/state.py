@@ -68,6 +68,18 @@ def _to_timestamp(value: Any) -> float | None:
         return None
 
 
+def vehicle_has_active_charge(state: dict[str, Any], vehicle_id: str) -> bool:
+    request_ids = {
+        request["request_id"]
+        for request in state.get("shared_charging_requests", [])
+        if request.get("vehicle_id") == vehicle_id
+    }
+    return bool(request_ids) and any(
+        schedule["status"] == "IN_USE" and schedule["request_id"] in request_ids
+        for schedule in state.get("charging_schedules", [])
+    )
+
+
 def available_vehicle(state: dict[str, Any], vehicle: dict[str, Any]) -> bool:
     battery = vehicle.get("battery_level")
     return (
@@ -75,6 +87,7 @@ def available_vehicle(state: dict[str, Any], vehicle: dict[str, Any]) -> bool:
         and isinstance(battery, (int, float)) and not isinstance(battery, bool)
         and MIN_OPERATING_BATTERY_LEVEL <= battery <= 100
         and not vehicle.get("incident_blocked")
+        and not vehicle_has_active_charge(state, vehicle["vehicle_id"])
         and not any(
             order["status"] in ("PREPARING", "TRANSITING")
             and vehicle["vehicle_id"] in order["vehicle_ids"]

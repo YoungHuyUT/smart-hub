@@ -10,7 +10,7 @@ from typing import Any
 from modules.sensors.http import SensorSourceError, get_json, get_json_conditional
 
 _FEED_CACHE_LOCK = Lock()
-_FEED_DOCUMENT_CACHE: dict[str, dict[str, Any]] = {}
+_FEED_DOCUMENT_CACHE: dict[str, tuple[str | None, str | None, dict[str, Any]]] = {}
 
 
 def _localized_data(document: dict[str, Any]) -> dict[str, Any]:
@@ -54,15 +54,20 @@ def _feed(
     document, new_etag, new_last_modified, status = get_json_conditional(
         url, etag=prev_etag, last_modified=prev_last_modified
     )
-    if document is None:
+    if status == 304:
         with _FEED_CACHE_LOCK:
-            document = _FEED_DOCUMENT_CACHE.get(url)
-        if document is None:
+            cached = _FEED_DOCUMENT_CACHE.get(url)
+        if cached is not None and cached[:2] == (prev_etag, prev_last_modified):
+            document = cached[2]
+        else:
             document, headers = get_json(url)
-            new_etag = headers.get("ETag") or new_etag
-            new_last_modified = headers.get("Last-Modified") or new_last_modified
+            new_etag = headers.get("ETag")
+            new_last_modified = headers.get("Last-Modified")
+            status = 200
+    if not isinstance(document, dict):
+        raise SensorSourceError("GBFS trả payload JSON không đúng cấu trúc.")
     with _FEED_CACHE_LOCK:
-        _FEED_DOCUMENT_CACHE[url] = document
+        _FEED_DOCUMENT_CACHE[url] = (new_etag, new_last_modified, document)
 
     updated_state = None
     if feed_name:
@@ -102,7 +107,6 @@ def read_feed(
     }
     documents: dict[str, dict[str, Any]] = {}
     updated_poll_state: dict[str, dict[str, Any]] = {}
-    failures: list[str] = []
     with ThreadPoolExecutor(max_workers=4, thread_name_prefix="gbfs-feed") as pool:
         futures = {
             pool.submit(
@@ -118,7 +122,8 @@ def read_feed(
                 if state is not None:
                     updated_poll_state[feed_name] = state
             except SensorSourceError as exc:
-                failures.append(f"{feed_name}: {exc}")
+                if feed_name == "vehicle_status":
+                    raise SensorSourceError(f"GBFS vehicle_status: {exc}") from exc
     system = documents.get("system_information", {})
     system_id = _localized_data(system).get("system_id") or discovery_url.rstrip("/").split("/")[-2]
     stations_doc = documents.get("station_status", {})
@@ -133,8 +138,12 @@ def read_feed(
         for item in station_info
         if item.get("station_id") is not None and item.get("capacity") is not None
     }
-    vehicles_key = "vehicles" if "vehicles" in vehicle_data else "bikes"
-    vehicles = vehicle_data.get(vehicles_key, [])
+    vehicles = vehicle_data.get("vehicles", vehicle_data.get("bikes"))
+    if not isinstance(vehicles, list) or any(
+        not isinstance(vehicle, dict) or not (vehicle.get("vehicle_id") or vehicle.get("bike_id"))
+        for vehicle in vehicles
+    ):
+        raise SensorSourceError("GBFS thiếu danh sách xe hợp lệ từ vehicle_status hoặc free_bike_status.")
     station_map = station_map or {}
     events: list[dict[str, Any]] = []
 
@@ -177,9 +186,7 @@ def read_feed(
             })
 
     for vehicle in vehicles:
-        source_vehicle_id = str(vehicle.get("vehicle_id") or vehicle.get("bike_id") or "")
-        if not source_vehicle_id:
-            continue
+        source_vehicle_id = str(vehicle.get("vehicle_id") or vehicle["bike_id"])
         source_station_id = vehicle.get("station_id")
         source_station_id = str(source_station_id) if source_station_id is not None else None
         mapped = _mapped_hub(source_station_id, station_map)
@@ -219,9 +226,4 @@ def read_feed(
                 "source": f"GBFS:{system_id}",
             })
 
-    if not stations and not vehicles:
-        detail = "; ".join(failures)
-        raise SensorSourceError(
-            f"GBFS trả feed rỗng hoặc cấu trúc không được hỗ trợ.{f' {detail}' if detail else ''}"
-        )
     return str(system_id), events, updated_poll_state

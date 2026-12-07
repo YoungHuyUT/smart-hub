@@ -20,6 +20,7 @@ from shared.constants import (
     CHARGING_REQUEST_CANCELLED,
     CHARGING_REQUEST_CONFIRMED,
     CHARGING_REQUEST_PENDING,
+    VEHICLE_CHARGING,
 )
 from shared.state import STATE_LOCK as _LOCK, atomic, hub_connection_validity, hub_validity, point_blocked, point_validity
 
@@ -401,6 +402,23 @@ def propose_charging_schedule(state, request_id, start_time=None, end_time=None,
 
 
 @atomic
+def propose_whatif_charging_schedule(state, start_time, end_time, point_id, *, request_id=None, vehicle_id=None):
+    """Save the request and its draft together, or roll back both on validation failure."""
+    if vehicle_id is not None:
+        vehicle = _find(state["vehicles"], "vehicle_id", vehicle_id)
+        request_id = receive_shared_vehicle_charging_need(
+            state, vehicle_id, vehicle["battery_level"], end_time,
+        )["request_id"]
+    else:
+        request = _find(_requests(state), "request_id", request_id)
+        if request.get("vehicle_id"):
+            request_id = receive_shared_vehicle_charging_need(
+                state, request["vehicle_id"], request["current_battery"], end_time,
+            )["request_id"]
+    return propose_charging_schedule(state, request_id, start_time, end_time, point_id)
+
+
+@atomic
 def confirm_charging_schedule(state, schedule_id, idempotency_key=None):
     with _LOCK:
         s = _find(state["charging_schedules"], "schedule_id", schedule_id)
@@ -567,8 +585,10 @@ def update_charging_progress(state, schedule_id, progress):
         if _point_unusable(p):
             raise ValueError("Trụ bị khóa hoặc dữ liệu chưa hợp lệ.")
         req = _find(_requests(state), "request_id", s["request_id"])
-        if s["status"] == "CONFIRMED":
+        vehicle_id = req.get("vehicle_id")
+        if s["status"] == "CONFIRMED" or vehicle_id:
             _validate_request_resources(state, req, require_check_in=True)
+        if s["status"] == "CONFIRMED":
             if p["status"] != CHARGING_POINT_RESERVED:
                 raise ValueError("Trụ chưa sẵn sàng bắt đầu phiên.")
             if req["status"] != CHARGING_REQUEST_CONFIRMED:
@@ -576,10 +596,13 @@ def update_charging_progress(state, schedule_id, progress):
             power = _check_point(state, req, p, now, _date(s["end_time"]), starting_schedule=s)
             if power != s["power_kw"]:
                 raise ValueError("Công suất trụ đã thay đổi từ khi xác nhận.")
-        if value == 100 and req.get("vehicle_id"):
-            from modules.sub02.service import finish_vehicle_charging
+        if vehicle_id:
+            if value == 100:
+                from modules.sub02.service import finish_vehicle_charging
 
-            finish_vehicle_charging(state, req["vehicle_id"], req.get("target_battery", 100))
+                finish_vehicle_charging(state, vehicle_id, req.get("target_battery", 100))
+            else:
+                _find(state["vehicles"], "vehicle_id", vehicle_id)["status"] = VEHICLE_CHARGING
         s["progress"] = value
         s["status"] = "COMPLETED" if value == 100 else "IN_USE"
         if value == 100:
