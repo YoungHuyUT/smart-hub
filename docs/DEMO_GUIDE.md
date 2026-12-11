@@ -31,7 +31,7 @@ flowchart LR
 - **Frontend (FE)** là màn Streamlit trên trình duyệt. Phiên của mỗi tab nhớ tài khoản, màn đang mở và giá trị đang nhập. Trình duyệt gửi sự kiện nút bấm qua kết nối của Streamlit.
 - **Backend** là mã Python chạy trên server. `app.py` điều hướng theo vai trò. `modules/subXX/ui.py` thu thập dữ liệu từ widget và hiển thị. `modules/subXX/service.py` quyết định nghiệp vụ, như xác nhận có đúng mã nhận xe, có ô trống và có đủ công suất.
 - **Modular monolith** là một ứng dụng chạy chung với sáu mô-đun nghiệp vụ. Khi SUB-02 trả xe pin thấp, mã gọi trực tiếp service của SUB-04 trong cùng ứng dụng. Các SUB có trách nhiệm riêng về dữ liệu.
-- **Rerun và fragment** là cách Streamlit vẽ lại giao diện từ dữ liệu mới. Những màn Student mở sẽ đọc lại định kỳ khoảng 5 giây. Các màn Tổng quan, Giám sát sạc, Ưu tiên và Lập lịch của Operator đọc lại khoảng 2 giây. Khi bấm nút trong màn hiện tại, Streamlit cũng chạy lại phần cần thiết. [Tài liệu Streamlit](https://docs.streamlit.io/develop/concepts/architecture/fragments)
+- **Rerun và fragment** là cách Streamlit vẽ lại giao diện từ dữ liệu mới. Giao diện không tự làm mới theo timer để tránh nhấp nháy; thao tác trong trang sẽ chạy lại phần cần thiết. Nếu một phiên Student/Operator khác vừa đổi dữ liệu, hãy tải lại trang để xem trạng thái mới. [Tài liệu Streamlit](https://docs.streamlit.io/develop/concepts/architecture/fragments)
 - **Phiên xác thực** ghi ai đang đăng nhập trong `st.session_state` của tab. Tài khoản đăng ký được lưu trong SQLite vận hành, với mật khẩu băm PBKDF2-SHA256 và salt riêng. Hai tab cùng server thấy cùng kho nghiệp vụ. Hai máy tự mở hai server với hai thư mục dữ liệu riêng có hai bộ tài khoản và trạng thái riêng.
 
 Ví dụ bấm **Xác nhận trả xe** ở Student. SUB-02 kiểm tra chuyến còn mở, Hub có ô trả và kết quả đóng khóa giả lập. Service giữ đúng ô, ghi 12% và gọi SUB-04 tạo nhu cầu sạc. SQLite ghi giao dịch. Lượt đọc tiếp theo của Operator hiển thị cùng mã xe trong hàng ưu tiên. Nếu app đã ghi nhận khóa nhưng bước bàn giao gặp lỗi, luồng đối soát phục hồi theo giao dịch đó.
@@ -89,7 +89,13 @@ $env:EMOBILITY_SENSOR_OFFLINE = '1'
 
 Nếu chưa có môi trường Python ở đường dẫn đó, xem [README](../README.md) để cài trong repo. Mở [cổng 8505](http://127.0.0.1:8505) trên **hai tab**. Đăng nhập `student` ở một tab và `operator` ở tab còn lại, mật khẩu `123`. Dùng cùng địa chỉ để cả hai thấy chung dữ liệu.
 
-Thư mục `data\demo-mvp-final` cho phép tập riêng với dữ liệu mới. Biến ngoại tuyến vô hiệu hóa nguồn API của tiến trình, kể cả khi máy có cấu hình từ lượt trước. Muốn giữ lượt tập thì dùng lại thư mục đó. Muốn bắt đầu lượt sạch thì đổi tên thư mục và khởi động lại tiến trình. Dừng app bằng **Ctrl+C** ở PowerShell đang chạy.
+Thư mục `data\demo-mvp-final` cho phép tập riêng với dữ liệu mới. Biến ngoại tuyến vô hiệu hóa nguồn API của tiến trình, kể cả khi máy có cấu hình từ lượt trước. Muốn giữ lượt tập thì dùng lại thư mục đó. Muốn bắt đầu lượt sạch, dừng app bằng **Ctrl+C** rồi chạy CLI trong PowerShell từ thư mục repo:
+
+```powershell
+.\.venv\Scripts\python.exe .\reset_demo.py
+```
+
+CLI yêu cầu nhập `RESET` để xác nhận. Lệnh đặt lại dữ liệu vận hành về seed ban đầu, xóa lịch sử What-if và CSV telemetry runtime; tài khoản đăng ký trong lúc demo cũng trở về tài khoản seed. Sau đó khởi động lại app. Hãy chạy lệnh với cùng `EMOBILITY_DATA_DIR` đã dùng để mở app. Có thể bỏ qua xác nhận bằng `--yes` khi chủ động chạy tự động.
 
 ## Tập lượt xe của Hub
 
@@ -104,7 +110,7 @@ Thử ngoại lệ nếu có thời gian. Mã nhận sai giữ phiếu và chuy�
 
 1. **Student:** Vào **Đỗ & Sạc → ĐH Bách Khoa (CS2) → Đặt chỗ đỗ xe**. Chọn ngày mai, ca **Cả ngày** và ô có nhãn **Có sạc**, ví dụ **P-201** nếu còn. Nhập `59A-12345` rồi xác nhận. **Operator:** Khả dụng bãi đỗ giảm khi ô được giữ. Chưa xuất hiện yêu cầu sạc vì mới đặt đỗ.
 2. **Student:** Mở **Đăng ký lịch sạc**, chọn đúng Hub và ngày đã đặt, rồi chọn một khung trong ca. Màn sẽ hiển thị **Dùng phiếu đỗ** và biển số. Gửi yêu cầu. Nếu đi thẳng vào sạc khi chưa có phiếu thích hợp, nhập biển số ở màn sạc để hệ thống giữ kèm một ô có sạc.
-3. **Operator:** Vào **Lập lịch sạc**, chọn Bách Khoa CS2, tìm dòng theo **biển số**, tạo đề xuất và xác nhận. **Student:** Mở **Đỗ & Sạc → Phiếu đỗ & Lịch sạc của tôi** để thấy trụ được phân bổ. Giữ tab ở đó để quan sát một lượt tự cập nhật.
+3. **Operator:** Vào **Lập lịch sạc**, chọn Bách Khoa CS2, tìm dòng theo **biển số**, tạo đề xuất và xác nhận. **Student:** Mở **Đỗ & Sạc → Phiếu đỗ & Lịch sạc của tôi** rồi tải lại trang để thấy trụ được phân bổ.
 4. **Tập thêm:** Dùng ca đang diễn ra nếu muốn bấm **Check-in**. Chờ đúng khung giờ và đã check-in thì Operator có thể cập nhật tiến độ sạc. Dùng **Check-out rời bãi** để hoàn tất việc đỗ khi đã đáp ứng điều kiện của phiên sạc.
 
 Thử ngoại lệ dành cho phản biện. Để trống biển số khi vào sạc trực tiếp phải báo lỗi và giữ số ô nguyên. Với trụ mất khả dụng sau xác nhận, Operator tìm trụ thay thế. Student thấy cảnh báo rồi thấy trụ mới sau khi xác nhận.

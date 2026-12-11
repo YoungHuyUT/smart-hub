@@ -1016,7 +1016,7 @@ html, body, .stApp,
 """
 
 
-@st.fragment(run_every=2.0)
+@st.fragment
 def _render_live_operator_page(current_user, page):
     state = get_state()
     expire_unused_parking_reservations(state)
@@ -1037,18 +1037,45 @@ def _render_live_operator_page(current_user, page):
         st.rerun()
 
 
-@st.fragment(run_every=5.0)
-def _render_live_student_page(current_user, page):
-    """Refresh Student availability from the same operational SQLite state."""
+def _set_student_nav_tab(tab_key: str) -> None:
+    st.session_state["student_nav_tab"] = tab_key
+
+
+@st.fragment
+def _render_live_student_app(current_user):
+    """Keep Student navigation and page updates inside one lightweight fragment."""
     state = get_state()
-    if page == "explore":
+    expire_unused_schedules(state)
+    expire_unused_parking_reservations(state)
+    st.session_state.setdefault("student_nav_tab", "explore")
+    active_tab = st.session_state["student_nav_tab"]
+
+    if active_tab == "explore":
         render_sub01(state, current_user)
-    elif page == "mine":
+    elif active_tab == "mine":
         render_sub02(state, current_user)
-    elif page == "parking":
+    elif active_tab == "parking":
         render_sub03(state, current_user)
     else:
         _render_student_profile(state, current_user)
+
+    nav_items = [
+        ("explore", "📍\nKhám phá"),
+        ("mine", "🔖\nCủa tôi"),
+        ("parking", "⚡\nĐỗ & Sạc"),
+        ("profile", "👤\nHồ sơ"),
+    ]
+    with st.container(key="student_bottom_nav"):
+        nav_cols = st.columns(4)
+        for col, (tab_key, tab_label) in zip(nav_cols, nav_items):
+            col.button(
+                tab_label,
+                key=f"mob_nav_{tab_key}",
+                type="primary" if active_tab == tab_key else "secondary",
+                on_click=_set_student_nav_tab,
+                args=(tab_key,),
+                **_FULL,
+            )
 
 
 # ===========================================================================
@@ -1181,26 +1208,4 @@ if role == ROLE_OPERATOR:
 
 else:
     st.markdown(_STUDENT_MOBILE_CSS, unsafe_allow_html=True)
-
-    st.session_state.setdefault("student_nav_tab", "explore")
-    active_tab = st.session_state["student_nav_tab"]
-
-    _render_live_student_page(current_user, active_tab)
-
-    nav_items = [
-        ("explore", "📍\nKhám phá"),
-        ("mine", "🔖\nCủa tôi"),
-        ("parking", "⚡\nĐỗ & Sạc"),
-        ("profile", "👤\nHồ sơ"),
-    ]
-    with st.container(key="student_bottom_nav"):
-        nav_cols = st.columns(4)
-        for col, (tab_key, tab_label) in zip(nav_cols, nav_items):
-            if col.button(
-                tab_label,
-                key=f"mob_nav_{tab_key}",
-                type="primary" if active_tab == tab_key else "secondary",
-                **_FULL,
-            ):
-                st.session_state["student_nav_tab"] = tab_key
-                st.rerun()
+    _render_live_student_app(current_user)

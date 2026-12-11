@@ -329,7 +329,7 @@ def render(state: dict, current_user: dict) -> None:
                 </div>
                 <div style="font-size:0.8rem;color:#94A3B8;">Quét mã QR trên xe</div>
             </div>
-            <div style="text-align:center;font-size:0.76rem;color:#94A3B8;margin:6px 0;">hoặc nhập pickup code</div>
+            <div style="text-align:center;font-size:0.76rem;color:#94A3B8;margin:6px 0;">hoặc chọn xe thủ công</div>
             """,
             unsafe_allow_html=True,
         )

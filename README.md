@@ -4,6 +4,8 @@ Hệ thống điều phối phương tiện điện cho Khu đô thị ĐHQG-HCM
 
 Đọc [hướng dẫn kiến trúc và demo](docs/DEMO_GUIDE.md) để tập hai vòng Student ↔ Operator, hiểu SQLite và trình bày đúng phần sensor.
 
+Xem thêm [tài liệu kiến trúc tổng thể và công nghệ](docs/ARCHITECTURE.md) để nắm cấu trúc hệ thống, trách nhiệm từng phân hệ, luồng dữ liệu, cấu hình và các giới hạn hiện tại.
+
 ## 1. Kiến trúc & Giao diện thống nhất theo Submission #2
 
 - **Giao diện Sinh viên (Mobile App Frame `390px` — Hình 49–54):**
